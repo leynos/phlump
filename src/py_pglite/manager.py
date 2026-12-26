@@ -20,6 +20,11 @@ from py_pglite.extensions import SUPPORTED_EXTENSIONS
 from py_pglite.utils import find_pglite_modules
 
 
+# Allow adjacent asyncpg connection batches to overlap while the socket server
+# observes disconnects; PGlite still serializes their database operations.
+_MAX_CLIENT_CONNECTIONS = 32
+
+
 class PGliteManager:
     """Manages PGlite process lifecycle for testing.
 
@@ -151,7 +156,7 @@ class PGliteManager:
 
                     // Create and start a socket server
                     const server = new PGLiteSocketServer({{
-                        maxConnections: 8,
+                        maxConnections: {_MAX_CLIENT_CONNECTIONS},
                         db,
                         path: SOCKET_PATH,
                     }});
@@ -217,7 +222,7 @@ class PGliteManager:
 
                     // Create and start a TCP server
                     const server = new PGLiteSocketServer({{
-                        maxConnections: 8,
+                        maxConnections: {_MAX_CLIENT_CONNECTIONS},
                         db,
                         host: '{self.config.tcp_host}',
                         port: {self.config.tcp_port}
@@ -310,31 +315,6 @@ class PGliteManager:
                         continue
         except Exception as e:
             self.logger.warning(f"Error killing existing PGlite processes: {e}")
-
-    def _kill_all_pglite_processes(self) -> None:
-        """Kill all PGlite processes globally (more aggressive cleanup for termination)."""
-        try:
-            killed_processes = []
-            for proc in psutil.process_iter(["pid", "name", "cmdline"]):
-                if proc.info["cmdline"] and any(
-                    "pglite_manager.js" in cmd for cmd in proc.info["cmdline"]
-                ):
-                    try:
-                        pid = proc.info["pid"]
-                        self.logger.info(f"Killing PGlite process globally: {pid}")
-                        proc.kill()
-                        proc.wait(timeout=5)
-                        killed_processes.append(pid)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        # Process already gone or can't access it
-                        continue
-
-            if killed_processes:
-                self.logger.info(
-                    f"Killed {len(killed_processes)} PGlite processes: {killed_processes}"
-                )
-        except Exception as e:
-            self.logger.warning(f"Error killing all PGlite processes: {e}")
 
     def _install_dependencies(self, work_dir: Path) -> None:
         """Install npm dependencies if needed."""
@@ -544,15 +524,11 @@ class PGliteManager:
                     self.logger.info("PGlite server stopped forcefully")
                 except subprocess.TimeoutExpired:
                     self.logger.error("Failed to kill PGlite process!")
-                    # Use global cleanup as last resort when normal termination fails
-                    self._kill_all_pglite_processes()
 
         except Exception as e:
             self.logger.warning(f"Error stopping PGlite: {e}")
         finally:
             self.process = None
-            # Additional cleanup: kill any remaining pglite processes
-            # Note: Global cleanup is only used in error conditions, not normal stop
             if self.config.cleanup_on_exit:
                 self._cleanup_socket()
 

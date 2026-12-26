@@ -3,7 +3,6 @@
 Extends the core PGliteManager with SQLAlchemy-specific functionality.
 """
 
-import os
 import time
 
 from typing import Any
@@ -31,10 +30,8 @@ class SQLAlchemyPGliteManager(PGliteManager):
 
         NOTE: This method requires SQLAlchemy to be installed.
 
-        IMPORTANT: Returns a shared engine instance to prevent connection timeouts.
-        PGlite's socket server can only handle 1 connection at a time, so multiple
-        engines would cause psycopg.errors.ConnectionTimeout. The shared engine
-        architecture ensures all database operations use the same connection.
+        Returns a shared engine instance so callers can reuse one pool.
+        The bridge accepts multiple clients but serializes database operations.
 
         Args:
             driver: Which driver to use for connecting to the Postgres database. Defaults to 'psycopg'.
@@ -51,7 +48,7 @@ class SQLAlchemyPGliteManager(PGliteManager):
             raise RuntimeError("PGlite server is not running. Call start() first.")
 
         # Always return shared engine to avoid connection conflicts
-        # PGlite socket server can only handle one connection at a time
+        # Reuse the pool to avoid unnecessary socket churn.
         if hasattr(self, "_shared_engine") and self._shared_engine is not None:
             return self._shared_engine
 
@@ -177,58 +174,10 @@ class SQLAlchemyPGliteManager(PGliteManager):
         return False
 
     def stop(self) -> None:
-        """Stop the PGlite server with proper SQLAlchemy cleanup."""
-        if self.process is None:
-            return
-
+        """Stop this manager's server and dispose its shared SQLAlchemy engine."""
         try:
-            # Send SIGTERM first for graceful shutdown
-            self.logger.debug("Sending SIGTERM to PGlite process...")
-
-            # Try to terminate the entire process group if it exists
-            if hasattr(os, "killpg") and hasattr(self.process, "pid"):
-                try:
-                    # Try to kill the process group first (includes child processes)
-                    os.killpg(os.getpgid(self.process.pid), 15)  # SIGTERM
-                    self.logger.debug("Sent SIGTERM to process group")
-                except (OSError, ProcessLookupError):
-                    # Fall back to single process termination
-                    self.process.terminate()
-            else:
-                self.process.terminate()
-
-            # Wait for graceful shutdown with timeout
-            try:
-                self.process.wait(timeout=5)
-                self.logger.info("PGlite server stopped gracefully")
-            except Exception:
-                # Force kill if graceful shutdown fails
-                self.logger.warning(
-                    "PGlite process didn't stop gracefully, force killing..."
-                )
-
-                # Try to kill the entire process group first
-                if hasattr(os, "killpg") and hasattr(self.process, "pid"):
-                    try:
-                        os.killpg(os.getpgid(self.process.pid), 9)  # SIGKILL
-                        self.logger.debug("Sent SIGKILL to process group")
-                    except (OSError, ProcessLookupError):
-                        # Fall back to single process kill
-                        self.process.kill()
-                else:
-                    self.process.kill()
-
-                try:
-                    self.process.wait(timeout=2)
-                    self.logger.info("PGlite server stopped forcefully")
-                except Exception:
-                    self.logger.error("Failed to kill PGlite process!")
-
-        except Exception as e:
-            self.logger.warning(f"Error stopping PGlite: {e}")
+            super().stop()
         finally:
-            self.process = None
-            # Clean up shared engine properly
             if hasattr(self, "_shared_engine") and self._shared_engine is not None:
                 try:
                     self._shared_engine.dispose()
@@ -236,10 +185,6 @@ class SQLAlchemyPGliteManager(PGliteManager):
                     self.logger.warning(f"Error disposing engine: {e}")
                 finally:
                     self._shared_engine = None
-            # Additional cleanup: kill any remaining pglite processes
-            self._kill_all_pglite_processes()
-            if self.config.cleanup_on_exit:
-                self._cleanup_socket()
 
 
 __all__ = ["SQLAlchemyPGliteManager"]

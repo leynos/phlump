@@ -8,11 +8,13 @@ applications can pin a Git commit without changing their imports.
 
 Use a fresh work directory. Existing generated scripts and installed Node
 modules are preserved. Phlump pairs PGlite 0.5.17 with pglite-socket 0.2.20
-and allows eight sockets so a new client can connect while a previous
-socket is closing. This follows the approach of
+and allows up to 32 sockets so adjacent client batches can overlap while
+previous sockets are closing. This follows the approach of
 [upstream PR 52](https://github.com/wey-gu/py-pglite/pull/52).
 The server still serializes transactions. Use PostgreSQL for tests that
 need two independent transactions to make progress at the same time.
+Each manager stops only its own server; stopping one leaves other test
+workers' servers running.
 
 For a loopback TCP server pass `ssl=False` to `asyncpg.connect` and call
 `connection.terminate()` after committing or rolling back. A graceful
@@ -318,7 +320,7 @@ with PGliteManager(config) as db:
 
 **Important notes:**
 
-- PGlite Socket supports only **one active connection** at a time
+- The bridge accepts up to 32 clients but serializes database operations
 - SSL is not supported - always use `sslmode=disable`
 - Unix sockets are faster for local testing (default)
 - TCP mode binds to localhost by default for security
