@@ -73,8 +73,9 @@ class PGliteManager:
                 "description": "PGlite test environment for py-pglite",
                 "scripts": {"start": "node pglite_manager.js"},
                 "dependencies": {
-                    "@electric-sql/pglite": "^0.3.0",
-                    "@electric-sql/pglite-socket": "^0.0.8",
+                    "@electric-sql/pglite": "0.5.17",
+                    "@electric-sql/pglite-pgvector": "0.0.18",
+                    "@electric-sql/pglite-socket": "0.2.20",
                 },
             }
             with open(package_json, "w") as f:
@@ -150,6 +151,7 @@ class PGliteManager:
 
                     // Create and start a socket server
                     const server = new PGLiteSocketServer({{
+                        maxConnections: 8,
                         db,
                         path: SOCKET_PATH,
                     }});
@@ -215,6 +217,7 @@ class PGliteManager:
 
                     // Create and start a TCP server
                     const server = new PGLiteSocketServer({{
+                        maxConnections: 8,
                         db,
                         host: '{self.config.tcp_host}',
                         port: {self.config.tcp_port}

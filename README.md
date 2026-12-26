@@ -1,4 +1,26 @@
-# py-pglite
+# Phlump
+
+Phlump is a fork of [py-pglite](https://github.com/wey-gu/py-pglite).
+It keeps the distribution name `py-pglite` and the `py_pglite` import so
+applications can pin a Git commit without changing their imports.
+
+## Reusing a local server with asyncpg
+
+Use a fresh work directory. Existing generated scripts and installed Node
+modules are preserved. Phlump pairs PGlite 0.5.17 with pglite-socket 0.2.20
+and allows eight sockets so a new client can connect while a previous
+socket is closing. This follows the approach of
+[upstream PR 52](https://github.com/wey-gu/py-pglite/pull/52).
+The server still serializes transactions. Use PostgreSQL for tests that
+need two independent transactions to make progress at the same time.
+
+For a loopback TCP server pass `ssl=False` to `asyncpg.connect` and call
+`connection.terminate()` after committing or rolling back. A graceful
+close can hang waiting for the bridge. See
+[the reconnect test](tests/test_asyncpg_reconnect.py) for an example.
+
+## Upstream guide
+
 
 <img src="https://github.com/user-attachments/assets/3c6ef886-5075-4d82-a180-a6b1dafe792b" alt="py-pglite Logo" width="60" align="left" style="margin-right: 16px;"/>
 
