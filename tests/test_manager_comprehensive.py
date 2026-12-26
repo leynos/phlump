@@ -408,6 +408,42 @@ class TestProcessLifecycle:
 
             assert manager.process is mock_process
 
+    @pytest.mark.parametrize("mode", ["unix", "tcp"])
+    def test_readiness_retries_and_closes_failed_socket(self, tmp_path, mode):
+        """A failed first connect must leave a second attempt and no leaked socket."""
+        manager = PGliteManager(
+            PGliteConfig(
+                socket_path=str(tmp_path / ".s.PGSQL.5432"),
+                use_tcp=mode == "tcp",
+                tcp_port=5432,
+                timeout=1,
+            )
+        )
+        mock_process = Mock()
+        mock_process.poll.return_value = None
+
+        with (
+            patch.object(manager, "_kill_existing_processes"),
+            patch.object(manager, "_cleanup_socket"),
+            patch.object(manager, "_setup_work_dir", return_value=tmp_path),
+            patch.object(manager, "_install_dependencies"),
+            patch("os.getcwd", return_value="/original/dir"),
+            patch("os.chdir"),
+            patch("subprocess.Popen", return_value=mock_process),
+            patch("pathlib.Path.exists", return_value=True),
+            patch("socket.socket") as socket_class,
+            patch("time.sleep"),
+        ):
+            socket_class.return_value.connect.side_effect = [
+                OSError("listener not ready"),
+                None,
+            ]
+            manager.start()
+
+        assert socket_class.return_value.connect.call_count == 2
+        assert socket_class.return_value.close.call_count == 2
+        mock_process.terminate.assert_not_called()
+
     def test_start_process_dies_during_startup(self):
         """Test handling of process death during startup."""
         manager = PGliteManager()

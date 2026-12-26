@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 
+from contextlib import closing
 from pathlib import Path
 from textwrap import dedent
 from typing import Any
@@ -417,12 +418,13 @@ class PGliteManager:
                     try:
                         import socket
 
-                        test_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                        test_socket.settimeout(1)
-                        test_socket.connect(
-                            (self.config.tcp_host, self.config.tcp_port)
-                        )
-                        test_socket.close()
+                        with closing(
+                            socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                        ) as test_socket:
+                            test_socket.settimeout(1)
+                            test_socket.connect(
+                                (self.config.tcp_host, self.config.tcp_port)
+                            )
                         self.logger.info(
                             f"PGlite TCP server started successfully on {self.config.tcp_host}:{self.config.tcp_port}"
                         )
@@ -433,22 +435,22 @@ class PGliteManager:
                 else:
                     # Unix socket readiness check
                     socket_path = Path(self.config.socket_path)
-                    if socket_path.exists() and not ready_logged:
-                        self.logger.info(
-                            "PGlite socket created, server should be ready..."
-                        )
-                        ready_logged = True
+                    if socket_path.exists():
+                        if not ready_logged:
+                            self.logger.info(
+                                "PGlite socket created, server should be ready..."
+                            )
+                            ready_logged = True
 
                         # Test basic connectivity to ensure it's really ready
                         try:
                             import socket
 
-                            test_socket = socket.socket(
-                                socket.AF_UNIX, socket.SOCK_STREAM
-                            )
-                            test_socket.settimeout(1)
-                            test_socket.connect(str(socket_path))
-                            test_socket.close()
+                            with closing(
+                                socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                            ) as test_socket:
+                                test_socket.settimeout(1)
+                                test_socket.connect(str(socket_path))
                             self.logger.info("PGlite server started successfully")
                             break
                         except (ImportError, OSError):

@@ -15,6 +15,9 @@ The server still serializes transactions. Use PostgreSQL for tests that
 need two independent transactions to make progress at the same time.
 Each manager stops only its own server; stopping one leaves other test
 workers' servers running.
+For Unix sockets, startup waits for a successful connection even after the
+socket file appears; an early refused connection is retried until the
+configured startup deadline.
 
 For a loopback TCP server pass `ssl=False` to `asyncpg.connect` and call
 `connection.terminate()` after committing or rolling back. A graceful
