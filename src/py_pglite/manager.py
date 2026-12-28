@@ -8,7 +8,6 @@ import sys
 import tempfile
 import time
 
-from contextlib import closing
 from pathlib import Path
 from textwrap import dedent
 from typing import Any
@@ -18,6 +17,7 @@ import psutil
 from py_pglite import __version__
 from py_pglite.config import PGliteConfig
 from py_pglite.extensions import SUPPORTED_EXTENSIONS
+from py_pglite.readiness import wait_for_listener
 from py_pglite.utils import find_pglite_modules
 
 
@@ -126,8 +126,6 @@ class PGliteManager:
         return dedent(f"""
             const {{ PGlite }} = require('@electric-sql/pglite');
             const {{ PGLiteSocketServer }} = require('@electric-sql/pglite-socket');
-            const fs = require('fs');
-            const path = require('path');
             const {{ unlink }} = require('fs/promises');
             const {{ existsSync }} = require('fs');
             {ext_requires_str}
@@ -386,93 +384,8 @@ class PGliteManager:
                 else None,  # Create new process group on Unix
             )
 
-            # Wait for startup with robust monitoring
-            start_time = time.time()
-            ready_logged = False
-
-            while time.time() - start_time < self.config.timeout:
-                # Check if process died
-                if self.process.poll() is not None:
-                    # Get output with timeout to prevent hanging
-                    try:
-                        stdout, _ = self.process.communicate(timeout=2)
-                        output = (
-                            stdout[:1000] if stdout else "No output"
-                        )  # Limit output
-                    except subprocess.TimeoutExpired:
-                        output = "Process output timeout"
-
-                    raise RuntimeError(
-                        f"PGlite process died during startup. Output: {output}"
-                    )
-
-                # Check readiness based on socket mode
-                if self.config.use_tcp:
-                    # TCP readiness check
-                    if not ready_logged:
-                        self.logger.info(
-                            f"Waiting for TCP server on {self.config.tcp_host}:{self.config.tcp_port}..."
-                        )
-                        ready_logged = True
-
-                    try:
-                        import socket
-
-                        with closing(
-                            socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                        ) as test_socket:
-                            test_socket.settimeout(1)
-                            test_socket.connect(
-                                (self.config.tcp_host, self.config.tcp_port)
-                            )
-                        self.logger.info(
-                            f"PGlite TCP server started successfully on {self.config.tcp_host}:{self.config.tcp_port}"
-                        )
-                        break
-                    except (ImportError, OSError):
-                        # TCP port not ready yet, continue waiting
-                        pass
-                else:
-                    # Unix socket readiness check
-                    socket_path = Path(self.config.socket_path)
-                    if socket_path.exists():
-                        if not ready_logged:
-                            self.logger.info(
-                                "PGlite socket created, server should be ready..."
-                            )
-                            ready_logged = True
-
-                        # Test basic connectivity to ensure it's really ready
-                        try:
-                            import socket
-
-                            with closing(
-                                socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                            ) as test_socket:
-                                test_socket.settimeout(1)
-                                test_socket.connect(str(socket_path))
-                            self.logger.info("PGlite server started successfully")
-                            break
-                        except (ImportError, OSError):
-                            # Socket exists but not ready yet, continue waiting
-                            pass
-
-                time.sleep(0.5)  # Check more frequently for better responsiveness
-            else:
-                # Timeout - cleanup and raise error
-                if self.process and self.process.poll() is None:
-                    self.logger.warning("PGlite server startup timeout, terminating...")
-                    self.process.terminate()
-                    try:
-                        self.process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        self.logger.warning("Force killing PGlite process...")
-                        self.process.kill()
-                        self.process.wait()
-
-                raise RuntimeError(
-                    f"PGlite server failed to start within {self.config.timeout} seconds"
-                )
+            wait_for_listener(self.process, self.config)
+            self.logger.info("PGlite server started successfully")
 
         finally:
             # Restore working directory

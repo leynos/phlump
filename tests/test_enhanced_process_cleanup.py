@@ -92,19 +92,19 @@ class TestEnhancedProcessCleanup:
 class TestEnhancedStopMethod:
     """Test enhanced stop method with process group handling."""
 
+    @staticmethod
+    def _owned_child(mock_getpgid):
+        manager = PGliteManager()
+        process = Mock(pid=1234)
+        manager.process = process
+        mock_getpgid.return_value = process.pid
+        return manager, process
+
     @patch("os.killpg")
     @patch("os.getpgid")
     def test_stop_with_process_group_graceful(self, mock_getpgid, mock_killpg):
         """Test graceful stop with process group termination."""
-        manager = PGliteManager()
-
-        mock_process = Mock()
-        mock_process.pid = 1234
-        mock_process.wait.return_value = None  # Graceful termination
-        manager.process = mock_process
-
-        mock_getpgid.return_value = 1234
-
+        manager, mock_process = self._owned_child(mock_getpgid)
         with patch("psutil.process_iter") as process_iter:
             manager.stop()
 
@@ -119,15 +119,8 @@ class TestEnhancedStopMethod:
     @patch("os.getpgid")
     def test_stop_with_process_group_force_kill(self, mock_getpgid, mock_killpg):
         """Test force kill with process group termination."""
-        manager = PGliteManager()
-
-        mock_process = Mock()
-        mock_process.pid = 1234
+        manager, mock_process = self._owned_child(mock_getpgid)
         mock_process.wait.side_effect = [subprocess.TimeoutExpired("cmd", 5), None]
-        manager.process = mock_process
-
-        mock_getpgid.return_value = 1234
-
         with patch("psutil.process_iter") as process_iter:
             manager.stop()
 
