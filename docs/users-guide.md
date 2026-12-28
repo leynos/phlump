@@ -3,7 +3,7 @@
 Install the pinned Phlump commit in your development environment. Keep using
 the `py_pglite` Python import. Use a private socket and a fresh working
 directory for each server. Existing scripts or Node modules in an old
-directory are rejected if they disagree with the generated bridge.
+directory are rejected if they disagree with the verified runtime.
 
 Connect asyncpg to a local loopback listener with `ssl=False` and
 `statement_cache_size=0`. Create fresh connections for each event loop.

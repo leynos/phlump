@@ -33,8 +33,12 @@ class PGliteConfig:
         log_level: Logging level for PGlite operations (default: "INFO")
         socket_path: Custom socket path (default: secure temp directory)
         work_dir: Working directory for PGlite files (default: None, uses temp)
-        node_modules_check: Whether to verify node_modules exists (default: True)
-        auto_install_deps: Whether to auto-install npm dependencies (default: True)
+        node_modules_check: Legacy flag; integrity checks always run
+        auto_install_deps: Allow cache-miss installation (default: True)
+        dependency_cache_dir: Shared verified runtime cache (default: user cache)
+        dependency_offline: Require a warm cache and never install (default: False)
+        dependency_install_timeout: Per-attempt npm timeout in seconds
+        dependency_install_retries: Additional bounded npm attempts
         extensions: List of PGlite extensions to enable (e.g., ["pgvector"])
         node_options: Custom NODE_OPTIONS for the Node.js process
         use_tcp: Use TCP socket instead of Unix domain socket (default: False)
@@ -49,6 +53,12 @@ class PGliteConfig:
     work_dir: Path | None = None
     node_modules_check: bool = True
     auto_install_deps: bool = True
+    dependency_cache_dir: Path | None = None
+    dependency_offline: bool = False
+    dependency_install_timeout: float = 120
+    dependency_install_retries: int = 1
+    npm_binary: str = "npm"
+    node_binary: str = "node"
     extensions: list[str] | None = None
     node_options: str | None = None
     use_tcp: bool = False
@@ -59,10 +69,28 @@ class PGliteConfig:
         """Validate configuration after initialization."""
         if self.timeout <= 0:
             raise ValueError("timeout must be positive")
-
+        self._validate_dependencies()
+        self._validate_extensions()
+        self._validate_tcp()
         if self.log_level not in ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]:
             raise ValueError(f"Invalid log_level: {self.log_level}")
 
+        if self.work_dir is not None:
+            self.work_dir = Path(self.work_dir).resolve()
+        if self.dependency_cache_dir is not None:
+            self.dependency_cache_dir = Path(self.dependency_cache_dir).resolve()
+
+    def _validate_dependencies(self) -> None:
+        """Reject invalid provisioning controls before spawning a tool."""
+        if self.dependency_install_timeout <= 0:
+            raise ValueError("dependency_install_timeout must be positive")
+        if self.dependency_install_retries < 0:
+            raise ValueError("dependency_install_retries cannot be negative")
+        if not self.npm_binary or not self.node_binary:
+            raise ValueError("npm_binary and node_binary must be nonempty")
+
+    def _validate_extensions(self) -> None:
+        """Only load extensions supported by the pinned engine."""
         if self.extensions:
             for ext in self.extensions:
                 if ext not in SUPPORTED_EXTENSIONS:
@@ -71,9 +99,8 @@ class PGliteConfig:
                         f"Available extensions: {list(SUPPORTED_EXTENSIONS.keys())}"
                     )
 
-        if self.work_dir is not None:
-            self.work_dir = Path(self.work_dir).resolve()
-
+    def _validate_tcp(self) -> None:
+        """Validate the bind address when TCP is selected."""
         # Validate TCP configuration
         if self.use_tcp:
             if not (1 <= self.tcp_port <= 65535):

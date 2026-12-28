@@ -17,6 +17,9 @@ from py_pglite.clients import get_client
 from py_pglite.clients import get_default_client
 from py_pglite.config import PGliteConfig
 from py_pglite.manager import PGliteManager
+from py_pglite.provisioning import ProvisionedRuntime
+from py_pglite.provisioning import ProvisioningError
+from py_pglite.provisioning import provision_dependencies
 
 
 # Core public API - framework agnostic
@@ -24,10 +27,13 @@ __all__ = [
     "AsyncpgClient",
     "PGliteConfig",
     "PGliteManager",
+    "ProvisionedRuntime",
+    "ProvisioningError",
     "PsycopgClient",
     # Database clients
     "get_client",
     "get_default_client",
+    "provision_dependencies",
 ]
 
 # Framework integrations are imported separately:

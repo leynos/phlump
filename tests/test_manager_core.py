@@ -482,7 +482,7 @@ class TestPGliteManagerErrorHandling:
         manager = PGliteManager()
 
         # Start should handle process creation failure
-        with pytest.raises(OSError):
+        with patch.object(manager, "_install_dependencies"), pytest.raises(OSError):
             manager.start()
 
         # Manager should remain in stopped state

@@ -1,7 +1,6 @@
 """Core PGliteManager functionality tests."""
 
 import os
-import subprocess
 import tempfile
 
 from pathlib import Path
@@ -13,6 +12,7 @@ from sqlalchemy import text
 
 from py_pglite import PGliteConfig
 from py_pglite import PGliteManager
+from py_pglite import ProvisioningError
 from py_pglite.sqlalchemy import SQLAlchemyAsyncPGliteManager
 from py_pglite.sqlalchemy import SQLAlchemyPGliteManager
 
@@ -158,16 +158,16 @@ class TestPGliteManagerErrorHandling:
             pass
 
     def test_npm_install_timeout(self, mocker):
-        """Test that the manager handles a timeout during npm install."""
+        """The manager surfaces a bounded provisioning timeout."""
         mocker.patch(
-            "subprocess.run",
-            side_effect=subprocess.TimeoutExpired(cmd="npm install", timeout=1),
+            "py_pglite.manager.provision_dependencies",
+            side_effect=ProvisioningError("npm ci timed out"),
         )
         config = PGliteConfig(auto_install_deps=True, node_modules_check=True)
 
         # Create a dummy work_dir that is missing node_modules to trigger install
         with tempfile.TemporaryDirectory() as temp_dir:
             config.work_dir = Path(temp_dir)
-            with pytest.raises(subprocess.TimeoutExpired):
+            with pytest.raises(ProvisioningError, match="npm ci timed out"):
                 with PGliteManager(config=config):
                     pass

@@ -1317,6 +1317,7 @@ version = "0.5.3"
 source = { editable = "." }
 dependencies = [
     { name = "psutil" },
+    { name = "typing-extensions" },
 ]
 
 [package.optional-dependencies]
@@ -1453,6 +1454,7 @@ requires-dist = [
     { name = "sqlalchemy", marker = "extra == 'sqlmodel'", specifier = ">=2.0.41" },
     { name = "sqlmodel", marker = "extra == 'fastapi'", specifier = ">=0.0.24" },
     { name = "sqlmodel", marker = "extra == 'sqlmodel'", specifier = ">=0.0.24" },
+    { name = "typing-extensions", specifier = ">=4.12" },
 ]
 provides-extras = ["psycopg", "asyncpg", "async", "sqlalchemy", "sqlmodel", "django", "fastapi", "extensions", "examples", "test-extensions", "all"]
 

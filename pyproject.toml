@@ -39,6 +39,7 @@ classifiers = [
 ]
 dependencies = [
     "psutil>=6.0.0",
+    "typing-extensions>=4.12",  # Unpack keeps provisioning keywords typed on Python 3.10
 ]
 
 [project.optional-dependencies]

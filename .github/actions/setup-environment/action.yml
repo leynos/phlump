@@ -37,6 +37,16 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
 
+    - name: Restore pinned PGlite runtime
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/py-pglite
+        key: pglite-${{ runner.os }}-${{ runner.arch }}-node-${{ inputs.node-version }}-${{ hashFiles('src/py_pglite/node/package.json', 'src/py_pglite/node/package-lock.json') }}
+
+    - name: Pre-provision pinned PGlite runtime
+      shell: bash
+      run: uv run python -c 'from py_pglite import provision_dependencies; provision_dependencies()'
+
     - name: Run tests
       if: inputs.run-tests == 'true' && inputs.coverage != 'true'
       shell: bash
