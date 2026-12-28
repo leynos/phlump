@@ -1,3 +1,4 @@
+// PGliteManager embeds this module in its generated Node listener.
 // The pinned bridge queues individual messages. Keep its executor and
 // transaction handling, but admit one extended query cycle at a time.
 // In particular, an unnamed portal belongs to its client through Sync.

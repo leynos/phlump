@@ -25,7 +25,7 @@ async function run({frames, contenders, dropOwner, transaction}) {
   const queue = server.queryQueue;
   const submit = (id, kind) => queue.enqueue(
     id, Buffer.from([kind.charCodeAt(0), id]), value => {
-      if (id !== 0) assert.equal(value, id, "peer replaced the bound parameter");
+      assert.equal(value, id, "peer replaced the bound parameter");
     });
   const waiting = [];
   for (const [index, frame] of Array.from(frames).entries()) {

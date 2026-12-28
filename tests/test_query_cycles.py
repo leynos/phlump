@@ -29,6 +29,8 @@ def test_query_ownership(
     transaction: bool,
 ) -> None:
     """Keep peer frames FIFO after Sync, commit or an abandoned cycle."""
+    # Give every Execute a bound value, even in a truncated owner cycle.
+    frames = "B" + frames
     source = files("py_pglite").joinpath("cycles.cjs").read_text()
     harness = Path(__file__).with_name("query_cycles.cjs").read_text()
     case = {

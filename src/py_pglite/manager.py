@@ -143,10 +143,13 @@ class PGliteManager:
             if self.config.use_tcp
             else {"path": str(self.config.socket_path)}
         )
+        marker_script = self._ready_marker_script().replace(
+            "\n", "\n                        "
+        )
         return dedent(f"""
             const {{ PGlite }} = require('@electric-sql/pglite');
             const {{ PGLiteSocketServer }} = require('@electric-sql/pglite-socket');
-            const {{ writeFileSync }} = require('node:fs');
+            const {{ linkSync, statSync, unlinkSync, writeFileSync }} = require('node:fs');
             {ext_requires_str}
 
             {files("py_pglite").joinpath("cycles.cjs").read_text()}
@@ -168,10 +171,7 @@ class PGliteManager:
                     }});
                     protectQueryCycles(server, db);
                     server.addEventListener('listening', () => {{
-                        const marker = process.env.PY_PGLITE_READY_FILE;
-                        const token = process.env.PY_PGLITE_READY_TOKEN;
-                        if (!marker || !token) throw new Error('Missing readiness signal');
-                        writeFileSync(marker, `${{process.pid}}:${{token}}`, {{ flag: 'wx', mode: 0o600 }});
+                        {marker_script}
                     }});
                     await server.start();
                     console.log('Server started', address);
@@ -195,6 +195,30 @@ class PGliteManager:
             }}
 
             startServer();
+        """).strip()
+
+    @staticmethod
+    def _ready_marker_script() -> str:
+        """Publish complete child and socket identity before readiness polling."""
+        return dedent("""
+            const marker = process.env.PY_PGLITE_READY_FILE;
+            const token = process.env.PY_PGLITE_READY_TOKEN;
+            if (!marker || !token) throw new Error('Missing readiness signal');
+            let socket = null;
+            if (address.path) {
+                const bound = statSync(address.path, { bigint: true });
+                if (!bound.isSocket()) throw new Error('Bound path is not a socket');
+                socket = { dev: String(bound.dev), ino: String(bound.ino) };
+            }
+            const pending = `${marker}.pending`;
+            writeFileSync(pending, JSON.stringify({ pid: process.pid, token, socket }),
+                          { flag: 'wx', mode: 0o600 });
+            try {
+                // Linking a complete file publishes proof without replacing a peer marker.
+                linkSync(pending, marker);
+            } finally {
+                unlinkSync(pending);
+            }
         """).strip()
 
     def _cleanup_socket(self) -> None:
@@ -271,16 +295,22 @@ class PGliteManager:
             self.logger.info(f"npm install completed: {result.stdout}")
 
     def _clear_readiness_signal(self) -> None:
-        """A private marker cleanup failure must not mask the startup result."""
+        """Capture child-published ownership before removing its private marker."""
+        try:
+            self._record_socket(self._readiness_marker())
+        except OSError:
+            # A child that never bound has no socket identity to release.
+            pass
         marker, self._readiness_path = self._readiness_path, None
         self._readiness_token = None
         if marker is not None:
-            try:
-                marker.unlink(missing_ok=True)
-            except OSError as error:
-                self.logger.warning("Cannot remove readiness marker: %s", error)
+            for path in (marker, Path(f"{marker}.pending")):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as error:
+                    self.logger.warning("Cannot remove readiness marker: %s", error)
 
-    def _readiness_signal(self) -> tuple[Path, str]:
+    def _readiness_signal(self) -> tuple[Path, int, str]:
         """Identify the marker written by this process after its bind."""
         child = self.process
         if child is None:
@@ -291,30 +321,65 @@ class PGliteManager:
         token = self._readiness_token
         if token is None:
             raise ConnectionRefusedError("No child readiness signal")
-        return marker, f"{child.pid}:{token}"
+        return marker, child.pid, token
+
+    @staticmethod
+    def _read_marker_payload(marker: Path) -> dict[str, object]:
+        """Reject an absent, partial or malformed child marker."""
+        try:
+            payload = json.loads(marker.read_text())
+        except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ConnectionRefusedError("Child has not published readiness") from exc
+        if not isinstance(payload, dict):
+            raise ConnectionRefusedError("Invalid readiness marker")
+        return payload
+
+    @staticmethod
+    def _decimal_identity(value: object) -> int:
+        """Decode a child-published BigInt without accepting coercible values."""
+        if not isinstance(value, str) or not value.isdecimal():
+            raise ConnectionRefusedError("Invalid socket identity")
+        return int(value)
+
+    def _parse_socket_identity(self, socket: object) -> tuple[int, int] | None:
+        """Require the marker's socket payload to match this transport."""
+        if self.config.use_tcp:
+            if socket is not None:
+                raise ConnectionRefusedError("TCP readiness contained a Unix socket")
+            return None
+        if not isinstance(socket, dict):
+            raise ConnectionRefusedError("Unix readiness lacks socket identity")
+        device = self._decimal_identity(socket.get("dev"))
+        inode = self._decimal_identity(socket.get("ino"))
+        return device, inode
+
+    def _readiness_marker(self) -> tuple[int, int] | None:
+        """Read only a complete marker from this child and startup generation."""
+        marker, pid, token = self._readiness_signal()
+        payload = self._read_marker_payload(marker)
+        if payload.get("pid") != pid:
+            raise ConnectionRefusedError("Readiness signal belongs to another child")
+        if payload.get("token") != token:
+            raise ConnectionRefusedError("Readiness signal belongs to another child")
+        return self._parse_socket_identity(payload.get("socket"))
 
     def _probe_listener(self, config: PGliteConfig, remaining: float) -> None:
         """Accept only this child's bound listener before connecting to it."""
-        marker, expected = self._readiness_signal()
-        try:
-            actual = marker.read_text()
-        except FileNotFoundError as exc:
-            raise ConnectionRefusedError("Child has not bound its listener") from exc
-        if actual != expected:
-            raise ConnectionRefusedError("Readiness signal belongs to another child")
+        identity = self._readiness_marker()
         if not config.use_tcp:
-            self._record_socket(Path(config.socket_path))
+            self._record_socket(identity)
+            try:
+                entry = Path(config.socket_path).stat()
+            except FileNotFoundError as exc:
+                raise ConnectionRefusedError("Child socket is missing") from exc
+            if (entry.st_dev, entry.st_ino) != identity:
+                raise ConnectionRefusedError("Child socket changed after bind")
         connect_listener(config, remaining)
 
-    def _record_socket(self, path: Path) -> None:
-        """Retain the first observed inode after this child reports a bind."""
-        if self._owned_socket_identity is not None:
-            return
-        try:
-            entry = path.stat()
-        except FileNotFoundError:
-            return
-        self._owned_socket_identity = (entry.st_dev, entry.st_ino)
+    def _record_socket(self, identity: tuple[int, int] | None) -> None:
+        """Retain only the identity published by this child generation."""
+        if self._owned_socket_identity is None:
+            self._owned_socket_identity = identity
 
     def start(self) -> None:
         """Start the PGlite server."""
