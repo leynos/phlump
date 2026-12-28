@@ -26,8 +26,7 @@ async def _query(port: int, statement: str) -> int | None:
         assert connection.get_server_version().major > 0
         return await connection.fetchval(statement)
     finally:
-        # The bridge does not acknowledge a graceful asyncpg close.
-        connection.terminate()
+        await connection.close()
 
 
 def test_asyncpg_reconnect(tmp_path: Path, unused_tcp_port: int) -> None:
@@ -74,9 +73,13 @@ async def _overlapping_batch(port: int, batch_number: int) -> None:
         )
         assert results == values, f"exchanged client results in batch {batch_number}"
     finally:
-        for connection in connections:
-            if not isinstance(connection, Exception):
-                connection.terminate()
+        await asyncio.gather(
+            *(
+                connection.close()
+                for connection in connections
+                if not isinstance(connection, Exception)
+            )
+        )
 
 
 def test_asyncpg_overlapping_batches(tmp_path: Path, unused_tcp_port: int) -> None:

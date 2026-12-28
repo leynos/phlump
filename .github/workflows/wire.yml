@@ -1,0 +1,26 @@
+name: Socket bridge conformance
+
+on:
+  pull_request:
+    branches: [main, fix-asyncpg-reconnect, 'issue-*-*']
+
+permissions:
+  contents: read
+
+jobs:
+  wire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PSYCOPG_IMPL: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.13'
+      - run: >-
+          uv run --frozen --all-extras pytest -n 0 -ra
+          tests/test_wire_conformance.py tests/test_asyncpg_reconnect.py
