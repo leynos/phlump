@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import Mock
 from unittest.mock import call
@@ -92,19 +93,58 @@ class TestEnhancedProcessCleanup:
 class TestEnhancedStopMethod:
     """Test enhanced stop method with process group handling."""
 
-    @staticmethod
-    def _owned_child(mock_getpgid):
-        manager = PGliteManager()
-        process = Mock(pid=1234)
-        manager.process = process
-        mock_getpgid.return_value = process.pid
-        return manager, process
+    def test_stop_does_not_signal_a_reaped_child(
+        self, owned_child: tuple[PGliteManager, Mock]
+    ) -> None:
+        """A recycled PID must never receive this manager's stop signal."""
+        manager, child = owned_child
+        child.poll.return_value = 17
+        with (
+            patch("os.getpgid") as getpgid,
+            patch("os.killpg") as killpg,
+            patch.object(manager, "_cleanup_socket") as cleanup_socket,
+        ):
+            manager.stop()
+
+        getpgid.assert_not_called()
+        killpg.assert_not_called()
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+        child.wait.assert_not_called()
+        cleanup_socket.assert_called_once()
+        assert manager.process is None
+
+    def test_restart_reaps_an_unexpected_exit(
+        self, owned_child: tuple[PGliteManager, Mock]
+    ) -> None:
+        """Restart must clear an exited child before the next start."""
+        manager, child = owned_child
+        child.poll.return_value = 17
+        with (
+            patch.object(manager, "stop", wraps=manager.stop) as stop,
+            patch.object(manager, "start") as start,
+            patch("os.getpgid") as getpgid,
+            patch("os.killpg") as killpg,
+        ):
+            manager.restart()
+
+        stop.assert_called_once()
+        start.assert_called_once()
+        getpgid.assert_not_called()
+        killpg.assert_not_called()
+        assert manager.process is None
 
     @patch("os.killpg")
     @patch("os.getpgid")
-    def test_stop_with_process_group_graceful(self, mock_getpgid, mock_killpg):
+    def test_stop_with_process_group_graceful(
+        self,
+        mock_getpgid: Mock,
+        mock_killpg: Mock,
+        owned_child: tuple[PGliteManager, Mock],
+    ) -> None:
         """Test graceful stop with process group termination."""
-        manager, mock_process = self._owned_child(mock_getpgid)
+        manager, mock_process = owned_child
+        mock_getpgid.return_value = mock_process.pid
         with patch("psutil.process_iter") as process_iter:
             manager.stop()
 
@@ -117,9 +157,15 @@ class TestEnhancedStopMethod:
 
     @patch("os.killpg")
     @patch("os.getpgid")
-    def test_stop_with_process_group_force_kill(self, mock_getpgid, mock_killpg):
+    def test_stop_with_process_group_force_kill(
+        self,
+        mock_getpgid: Mock,
+        mock_killpg: Mock,
+        owned_child: tuple[PGliteManager, Mock],
+    ) -> None:
         """Test force kill with process group termination."""
-        manager, mock_process = self._owned_child(mock_getpgid)
+        manager, mock_process = owned_child
+        mock_getpgid.return_value = mock_process.pid
         mock_process.wait.side_effect = [subprocess.TimeoutExpired("cmd", 5), None]
         with patch("psutil.process_iter") as process_iter:
             manager.stop()
@@ -139,6 +185,7 @@ class TestEnhancedStopMethod:
         manager = PGliteManager()
 
         mock_process = Mock()
+        mock_process.poll.return_value = None
         mock_process.pid = 1234
         mock_process.wait.return_value = None
         manager.process = mock_process
@@ -160,6 +207,7 @@ class TestEnhancedStopMethod:
         manager = PGliteManager()
 
         mock_process = Mock()
+        mock_process.poll.return_value = None
         mock_process.pid = 1234
         mock_process.wait.return_value = None
         manager.process = mock_process
@@ -188,6 +236,7 @@ class TestEnhancedStopMethod:
         manager = PGliteManager()
 
         mock_process = Mock()
+        mock_process.poll.return_value = None
         mock_process.pid = 1234
         # Simulate both graceful and force termination failing
         mock_process.wait.side_effect = [
@@ -204,10 +253,11 @@ class TestEnhancedStopMethod:
             mock_process.kill.assert_called_once()
             process_iter.assert_not_called()
 
-    def test_sqlalchemy_stop_does_not_kill_peers(self):
+    def test_sqlalchemy_stop_does_not_kill_peers(self) -> None:
         """SQLAlchemy's normal shutdown must not scan other managers' processes."""
         manager = SQLAlchemyPGliteManager()
         mock_process = Mock()
+        mock_process.poll.return_value = None
         mock_process.pid = 1234
         mock_process.wait.return_value = None
         manager.process = mock_process
@@ -224,7 +274,7 @@ class TestEnhancedStopMethod:
 
 
 def test_sqlalchemy_shutdown_preserves_peer_server(
-    tmp_path: Path, unused_tcp_port_factory
+    tmp_path: Path, unused_tcp_port_factory: Callable[[], int]
 ) -> None:
     """Stopping one real manager leaves another manager's TCP server usable."""
     asyncpg = pytest.importorskip("asyncpg")
@@ -265,9 +315,9 @@ def test_sqlalchemy_shutdown_preserves_peer_server(
     try:
         first.start()
         peer.start()
-        assert asyncio.run(query_peer()) == 1
+        assert asyncio.run(query_peer()) == 1, "peer unavailable before owner stop"
         first.stop()
-        assert asyncio.run(query_peer()) == 1
+        assert asyncio.run(query_peer()) == 1, "peer unavailable after owner stop"
     finally:
         first.stop()
         peer.stop()

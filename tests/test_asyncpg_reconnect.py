@@ -52,6 +52,7 @@ async def _overlapping_batch(port: int, batch_number: int) -> None:
                 user="postgres",
                 password="postgres",
                 ssl=False,
+                statement_cache_size=0,
                 timeout=5,
                 command_timeout=5,
             )
@@ -64,12 +65,14 @@ async def _overlapping_batch(port: int, batch_number: int) -> None:
         assert not failures, (
             f"PGlite refused clients in batch {batch_number}: {failures!r}"
         )
-        assert (
-            await asyncio.gather(
-                *(connection.fetchval("SELECT 1") for connection in connections)
+        values = [batch_number * 100 + index for index in range(len(connections))]
+        results = await asyncio.gather(
+            *(
+                connection.fetchval("SELECT $1::integer", value)
+                for connection, value in zip(connections, values, strict=True)
             )
-            == [1] * 12
         )
+        assert results == values, f"exchanged client results in batch {batch_number}"
     finally:
         for connection in connections:
             if not isinstance(connection, Exception):

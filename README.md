@@ -4,25 +4,9 @@ Phlump is a fork of [py-pglite](https://github.com/wey-gu/py-pglite).
 It keeps the distribution name `py-pglite` and the `py_pglite` import so
 applications can pin a Git commit without changing their imports.
 
-## Reusing a local server with asyncpg
-
-Use a fresh work directory. Existing generated scripts and installed Node
-modules are preserved. Phlump pairs PGlite 0.5.17 with pglite-socket 0.2.20
-and allows up to 32 sockets so adjacent client batches can overlap while
-previous sockets are closing. This follows the approach of
-[upstream PR 52](https://github.com/wey-gu/py-pglite/pull/52).
-The server still serializes transactions. Use PostgreSQL for tests that
-need two independent transactions to make progress at the same time.
-Each manager stops only its own server; stopping one leaves other test
-workers' servers running.
-For Unix sockets, startup waits for a successful connection even after the
-socket file appears; an early refused connection is retried until the
-configured startup deadline.
-
-For a loopback TCP server pass `ssl=False` to `asyncpg.connect` and call
-`connection.terminate()` after committing or rolling back. A graceful
-close can hang waiting for the bridge. See
-[the reconnect test](tests/test_asyncpg_reconnect.py) for an example.
+Read the [users' guide](docs/users-guide.md) for local connections,
+shutdown and migration. See the [developers' guide](docs/developers-guide.md)
+for the pinned bridge and its readiness contract.
 
 ## Upstream guide
 
@@ -149,7 +133,7 @@ def test_any_client_works(pglite_manager):
     # conn = psycopg.connect(host=host, port=port, dbname=database)
     # engine = create_async_engine(f"postgresql+asyncpg://{host}:{port}/{database}")
 
-# For asyncpg specifically, use TCP mode with proper configuration:
+# Example with a local TCP listener:
 async def test_asyncpg_works(pglite_tcp_manager):
     config = pglite_tcp_manager.config
     conn = await asyncpg.connect(
@@ -159,10 +143,12 @@ async def test_asyncpg_works(pglite_tcp_manager):
         password="postgres",
         database="postgres",
         ssl=False,
-        server_settings={}  # CRITICAL: Required for PGlite compatibility
+        statement_cache_size=0,
     )
-    result = await conn.fetchval("SELECT 1")
-    await conn.close()
+    try:
+        assert await conn.fetchval("SELECT 1") == 1
+    finally:
+        conn.terminate()
 ```
 
 ---
@@ -319,7 +305,7 @@ with PGliteManager(config) as db:
 - Cloud-native testing environments
 - Docker containers with network isolation
 - Testing network-based database tools
-- **Required for asyncpg**: asyncpg only works in TCP mode
+- asyncpg supports both private Unix sockets and loopback TCP
 
 **Important notes:**
 
@@ -327,7 +313,7 @@ with PGliteManager(config) as db:
 - SSL is not supported - always use `sslmode=disable`
 - Unix sockets are faster for local testing (default)
 - TCP mode binds to localhost by default for security
-- **asyncpg requires `server_settings={}` to prevent hanging**
+- Disable the asyncpg statement cache on the shared test backend
 
 </details>
 
@@ -348,7 +334,7 @@ with SQLAlchemyPGliteManager() as manager:
     # psycopg:  psycopg.connect(host=host, port=port, dbname=database)
     # Django:   Uses custom py-pglite backend automatically
 
-# asyncpg requires TCP mode and specific configuration:
+# For a local TCP listener in an async test:
 config = PGliteConfig(use_tcp=True)
 with PGliteManager(config) as manager:
     conn = await asyncpg.connect(
@@ -358,8 +344,12 @@ with PGliteManager(config) as manager:
         password="postgres",
         database="postgres",
         ssl=False,
-        server_settings={}  # Required for PGlite compatibility
+        statement_cache_size=0,
     )
+    try:
+        assert await conn.fetchval("SELECT 1") == 1
+    finally:
+        conn.terminate()
 ```
 
 **Installation Matrix:**

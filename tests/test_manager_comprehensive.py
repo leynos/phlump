@@ -464,6 +464,7 @@ class TestProcessLifecycle:
         manager = PGliteManager()
 
         mock_process = Mock()
+        mock_process.poll.return_value = None
         mock_process.pid = 1234
         mock_process.wait.return_value = None  # Graceful shutdown
         manager.process = mock_process
@@ -486,6 +487,7 @@ class TestProcessLifecycle:
         manager = PGliteManager()
 
         mock_process = Mock()
+        mock_process.poll.return_value = None
         mock_process.pid = 1234
         mock_process.wait.side_effect = [subprocess.TimeoutExpired("cmd", 5), None]
         manager.process = mock_process
@@ -508,6 +510,7 @@ class TestProcessLifecycle:
         manager = PGliteManager()
 
         mock_process = Mock()
+        mock_process.poll.return_value = None
         mock_process.pid = 1234
         mock_process.terminate.side_effect = Exception("Process error")
         manager.process = mock_process
@@ -699,9 +702,9 @@ class TestRestartFunctionality:
     def test_restart_currently_running(self):
         """Test restart when currently running."""
         manager = PGliteManager()
+        manager.process = Mock(pid=1234)
 
         with (
-            patch.object(manager, "is_running", return_value=True),
             patch.object(manager, "stop") as mock_stop,
             patch.object(manager, "start") as mock_start,
         ):

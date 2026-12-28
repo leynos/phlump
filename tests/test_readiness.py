@@ -1,89 +1,118 @@
-"""Exercise listener readiness across the full retry window."""
+"""Exercise listener deadlines without spawning a server or sleeping.
 
+The explicit two-second matrix covers the Ghillie contract. Generated
+schedules vary the timeout, listener availability and child lifetime.
+"""
+
+from pathlib import Path
 from unittest.mock import Mock
-from unittest.mock import patch
 
 import pytest
 
+from hypothesis import given
+from hypothesis import settings
+from hypothesis import strategies as st
+
 from py_pglite.config import PGliteConfig
-from py_pglite.manager import PGliteManager
+from py_pglite.readiness import ProbeSchedule
+from py_pglite.readiness import connect_listener
+from py_pglite.readiness import wait_for_listener
+
+
+def _exercise(transport: str, timeout: int, refusals: int, exit_at: int) -> None:
+    """Check ownership and terminal action against an independent discrete model."""
+    config = PGliteConfig(
+        socket_path=str(Path.cwd()),
+        use_tcp=transport == "tcp",
+        tcp_port=5432,
+        timeout=timeout,
+    )
+    attempts = min(timeout * 2, refusals + 1, exit_at)
+    label = f"{transport=} {timeout=} {refusals=} {exit_at=}"
+    child = Mock()
+    child.poll.side_effect = lambda: int(len(sockets) >= exit_at) or None
+    child.communicate.return_value = ("exited", "")
+    sockets: list[Mock] = []
+    now = 0.0
+
+    def sleep(delay: float) -> None:
+        nonlocal now
+        now += delay
+
+    def factory(*_args: object) -> Mock:
+        sock = Mock()
+        if len(sockets) < refusals:
+            sock.connect.side_effect = ConnectionRefusedError
+        sockets.append(sock)
+        return sock
+
+    schedule = ProbeSchedule(
+        now=lambda: now, sleep=sleep, probe=lambda cfg: connect_listener(cfg, factory)
+    )
+    if refusals < min(exit_at, timeout * 2):
+        wait_for_listener(child, config, schedule)
+    elif exit_at < timeout * 2:
+        with pytest.raises(RuntimeError, match="died during startup"):
+            wait_for_listener(child, config, schedule)
+    else:
+        with pytest.raises(RuntimeError, match="failed to start within"):
+            wait_for_listener(child, config, schedule)
+    assert len(sockets) == attempts, label
+    assert all(s.connect.call_count == s.close.call_count == 1 for s in sockets), label
+    assert now == min(attempts, refusals) * 0.5, label
+    assert child.terminate.call_count == int(
+        timeout * 2 <= refusals and timeout * 2 < exit_at
+    ), label
 
 
 @pytest.mark.parametrize("mode", ["unix", "tcp"])
 @pytest.mark.parametrize(
     ("outcome", "refusals"),
-    [
-        ("success", 0),
-        ("success", 1),
-        ("success", 2),
-        ("success", 3),
-        ("deadline", 4),
-        ("child-exit", 0),
-        ("child-exit", 1),
-        ("child-exit", 2),
-        ("child-exit", 3),
-    ],
+    [(outcome, n) for outcome in ("success", "child-exit") for n in range(4)]
+    + [("deadline", 4)],
 )
-def test_readiness_attempt_boundaries(tmp_path, mode, outcome, refusals):
-    """Cover every attempt under a two-second deadline and early child exit.
+def test_readiness_attempt_boundaries(mode: str, outcome: str, refusals: int) -> None:
+    """Cover success and early exit at every eligible half-second."""
+    _exercise(mode, 2, refusals, refusals if outcome == "child-exit" else 5)
 
-    The fake clock advances 0.5 seconds per refusal, so attempts at 0,
-    0.5, 1, and 1.5 seconds are eligible; the next is not. Distinct
-    sockets expose leaks and probes beyond either terminal condition.
-    """
-    manager = PGliteManager(
-        PGliteConfig(
-            socket_path=str(tmp_path / ".s.PGSQL.5432"),
-            use_tcp=mode == "tcp",
-            tcp_port=5432,
-            timeout=2,
+
+@settings(derandomize=True, deadline=None)
+@given(
+    st.sampled_from(["unix", "tcp"]),
+    st.integers(1, 8),
+    st.integers(0, 17),
+    st.integers(0, 17),
+)
+def test_probe_schedule(mode: str, timeout: int, refusals: int, exit_at: int) -> None:
+    """Stop at the earliest of success, expiry and early child exit."""
+    _exercise(mode, timeout, refusals, exit_at)
+
+
+@pytest.mark.parametrize("outcome", ["success", "timeout", "exit"])
+def test_probe_diagnostics(caplog: pytest.LogCaptureFixture, outcome: str) -> None:
+    """Log the endpoint and terminal event without exposing credentials."""
+    caplog.set_level("DEBUG", logger="py_pglite.readiness")
+    child = Mock(returncode=42)
+    child.poll.return_value = 42 if outcome == "exit" else None
+    child.communicate.return_value = ("exit", "")
+    config = PGliteConfig(use_tcp=True, tcp_host="127.0.0.1", tcp_port=5432, timeout=1)
+    ticks = iter([0.0, 0.0, 0.0, 0.1, 1.0, 1.0])
+    probe = Mock(side_effect=ConnectionRefusedError if outcome == "timeout" else None)
+    schedule = ProbeSchedule(now=ticks.__next__, sleep=Mock(), probe=probe)
+    if outcome == "success":
+        wait_for_listener(child, config, schedule)
+        assert "Listener ready" in caplog.text and "attempts=1" in caplog.text, (
+            caplog.text
         )
-    )
-    mock_process = Mock()
-    if outcome == "child-exit":
-        mock_process.poll.side_effect = [None] * refusals + [1]
-        mock_process.communicate.return_value = ("child exited", "")
+    elif outcome == "exit":
+        with pytest.raises(RuntimeError, match="died during startup"):
+            wait_for_listener(child, config, schedule)
+        assert "Listener exited" in caplog.text and "status=42" in caplog.text, (
+            caplog.text
+        )
     else:
-        mock_process.poll.return_value = None
-
-    attempt_count = refusals + (outcome == "success")
-    sockets = [Mock() for _ in range(attempt_count)]
-    for failed_socket in sockets[:refusals]:
-        failed_socket.connect.side_effect = OSError("listener not ready")
-    elapsed = [0.0]
-
-    def advance_clock(delay):
-        elapsed[0] += delay
-
-    with (
-        patch.object(manager, "_kill_existing_processes"),
-        patch.object(manager, "_cleanup_socket"),
-        patch.object(manager, "_setup_work_dir", return_value=tmp_path),
-        patch.object(manager, "_install_dependencies"),
-        patch("os.getcwd", return_value="/original/dir"),
-        patch("os.chdir"),
-        patch("subprocess.Popen", return_value=mock_process),
-        patch("pathlib.Path.exists", return_value=True),
-        patch("socket.socket", side_effect=sockets) as socket_class,
-        patch("time.time", side_effect=lambda: elapsed[0]),
-        patch("time.sleep", side_effect=advance_clock) as sleep,
-    ):
-        if outcome == "success":
-            manager.start()
-        elif outcome == "deadline":
-            with pytest.raises(RuntimeError, match="failed to start within"):
-                manager.start()
-        else:
-            with pytest.raises(RuntimeError, match="died during startup"):
-                manager.start()
-
-    assert socket_class.call_count == attempt_count
-    for attempt_socket in sockets:
-        attempt_socket.connect.assert_called_once()
-        attempt_socket.close.assert_called_once()
-    assert sleep.call_count == refusals
-    assert elapsed[0] == 0.5 * refusals
-    if outcome == "deadline":
-        mock_process.terminate.assert_called_once()
-    else:
-        mock_process.terminate.assert_not_called()
+        with pytest.raises(RuntimeError, match="127.0.0.1:5432"):
+            wait_for_listener(child, config, schedule)
+        assert "Listener deadline expired" in caplog.text, caplog.text
+        assert "error=ConnectionRefusedError" in caplog.text, caplog.text
+    assert "endpoint=tcp://127.0.0.1:5432" in caplog.text, caplog.text

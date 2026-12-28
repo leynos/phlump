@@ -71,7 +71,7 @@ class TestProcessReliability:
                 assert result == "multiple_start"
 
         finally:
-            manager.stop()
+            await manager.stop()
 
     async def test_multiple_stop_calls_safe(self):
         """Test that multiple stop() calls are safe."""
