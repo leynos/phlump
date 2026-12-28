@@ -3,9 +3,12 @@
 ``PGliteManager`` prepares the bridge and its dependencies, starts and stops
 only its child, and supplies framework-specific connection settings. Startup
 delegates bounded TCP and Unix polling to ``readiness.wait_for_listener``.
-The generated JavaScript reports its actual listening event with a per-start
-token; a failed deadline terminates the child and escalates to kill after
-five seconds. Readiness diagnostics use the manager's configured log level.
+The generated JavaScript loads the packaged ``cycles.cjs`` protocol adapter,
+configures extensions from ``extensions``, and reports its listening event
+with a per-start token. ``utils`` locates Node dependencies and checks legacy
+connections; the SQLAlchemy manager subclasses this lifecycle. A failed
+readiness deadline terminates the child and escalates to kill after five
+seconds. Readiness diagnostics use the configured log level.
 """
 
 import json
@@ -58,6 +61,7 @@ class PGliteManager:
         self._shared_engine: Any | None = None
         self._readiness_path: Path | None = None
         self._readiness_token: str | None = None
+        self._owned_socket_identity: tuple[int, int] | None = None
 
         # Set up logging
         self.logger = logging.getLogger(__name__)
@@ -298,7 +302,19 @@ class PGliteManager:
             raise ConnectionRefusedError("Child has not bound its listener") from exc
         if actual != expected:
             raise ConnectionRefusedError("Readiness signal belongs to another child")
+        if not config.use_tcp:
+            self._record_socket(Path(config.socket_path))
         connect_listener(config, remaining)
+
+    def _record_socket(self, path: Path) -> None:
+        """Retain the first observed inode after this child reports a bind."""
+        if self._owned_socket_identity is not None:
+            return
+        try:
+            entry = path.stat()
+        except FileNotFoundError:
+            return
+        self._owned_socket_identity = (entry.st_dev, entry.st_ino)
 
     def start(self) -> None:
         """Start the PGlite server."""
@@ -386,8 +402,7 @@ class PGliteManager:
             self.logger.warning("Error stopping PGlite: %s", error)
         finally:
             self.process = None
-            if self.config.cleanup_on_exit:
-                self._cleanup_socket()
+            self._release_socket()
 
     @staticmethod
     def _signal_child(child: subprocess.Popen[str], number: int) -> None:
@@ -419,6 +434,18 @@ class PGliteManager:
                 self.logger.info("PGlite server stopped forcefully")
             except subprocess.TimeoutExpired:
                 self.logger.error("Failed to kill PGlite process!")
+
+    def _release_socket(self) -> None:
+        """Remove only the socket inode observed for this child generation."""
+        identity, self._owned_socket_identity = self._owned_socket_identity, None
+        if not self.config.cleanup_on_exit or identity is None:
+            return
+        try:
+            entry = Path(self.config.socket_path).stat()
+        except FileNotFoundError:
+            return
+        if (entry.st_dev, entry.st_ino) == identity:
+            self._cleanup_socket()
 
     def is_running(self) -> bool:
         """Check if PGlite process is running."""

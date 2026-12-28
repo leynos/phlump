@@ -13,15 +13,20 @@ from hypothesis import strategies as st
 
 @settings(max_examples=32, deadline=None, derandomize=True)
 @given(
-    frames=st.sampled_from(["P", "B", "D", "C", "E", "PBDE", "PBEC"]),
+    frames=st.text("PBDCE", min_size=1, max_size=9),
     contenders=st.lists(
-        st.tuples(st.integers(0, 4), st.booleans()), min_size=1, max_size=7
+        st.tuples(st.integers(0, 8), st.booleans(), st.sampled_from(["Q", "B"])),
+        min_size=1,
+        max_size=7,
     ),
     drop_owner=st.booleans(),
     transaction=st.booleans(),
 )
 def test_query_ownership(
-    frames: str, contenders: list[tuple[int, bool]], drop_owner: bool, transaction: bool
+    frames: str,
+    contenders: list[tuple[int, bool, str]],
+    drop_owner: bool,
+    transaction: bool,
 ) -> None:
     """Keep peer frames FIFO after Sync, commit or an abandoned cycle."""
     source = files("py_pglite").joinpath("cycles.cjs").read_text()
@@ -45,11 +50,12 @@ def test_query_ownership(
     elif transaction:
         expected.append([0, "Q"])
     arrivals = sorted(
-        (at % len(frames), client)
-        for client, (at, cancel) in enumerate(contenders, 1)
+        (at % len(frames), client, kind)
+        for client, (at, cancel, kind) in enumerate(contenders, 1)
         if not cancel
     )
-    expected.extend([client, "Q"] for _, client in arrivals)
+    for _, client, kind in arrivals:
+        expected.extend([client, letter] for letter in ("BES" if kind == "B" else "Q"))
     assert result.stdout, "a stalled queue left unresolved client promises"
     assert json.loads(result.stdout) == expected, (
         "a frame crossed the ownership boundary"

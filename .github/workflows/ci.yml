@@ -36,6 +36,8 @@ jobs:
         retention-days: 1
 
   coverage:
+    # Fork and Dependabot runs have read-only credentials. Still retain their XML.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     needs: test
     runs-on: ubuntu-latest
     permissions:

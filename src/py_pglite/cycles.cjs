@@ -2,12 +2,29 @@
 // transaction handling, but admit one extended query cycle at a time.
 // In particular, an unnamed portal belongs to its client through Sync.
 function protectQueryCycles(server, db) {
-  const upstream = server.queryQueue;
+  const upstream = queueAdapter(server.queryQueue);
+  server.queryQueue = scheduleFrames(upstream, trackProtocol(upstream, db));
+}
+
+function queueAdapter(upstream) {
   if (!upstream || typeof upstream.enqueue !== "function" ||
       typeof upstream.clearTransactionIfNeeded !== "function") {
     throw new Error("Incompatible PGlite query queue");
   }
-  server.queryQueue = scheduleFrames(upstream, trackProtocol(upstream, db));
+  return {
+    enqueue: upstream.enqueue.bind(upstream),
+    clearTransactionIfNeeded: upstream.clearTransactionIfNeeded.bind(upstream),
+    getQueueLength: () => upstream.getQueueLength(),
+  };
+}
+
+const SYNC = "S";
+const EXTENDED = new Set(["P", "B", "D", "C", "E"]);
+
+function classifyFrame(frame) {
+  const kind = String.fromCharCode(frame[0]);
+  if (kind === SYNC) return "sync";
+  return EXTENDED.has(kind) ? "extended" : "other";
 }
 
 // Protocol state belongs to the one backend, independent of queue length.
@@ -20,7 +37,7 @@ function trackProtocol(upstream, db) {
     // A disconnect can arrive between Parse or Bind and Sync. Finish that
     // protocol cycle before the upstream queue decides whether to roll back.
     if (extended) {
-      await upstream.enqueue(id, Uint8Array.of(83, 0, 0, 0, 4), () => {});
+      await upstream.enqueue(id, Uint8Array.of(SYNC.charCodeAt(0), 0, 0, 0, 4), () => {});
       extended = false;
     }
     await upstream.clearTransactionIfNeeded(id);
@@ -29,10 +46,10 @@ function trackProtocol(upstream, db) {
 
   async function execute({ id, frame, send }) {
     if (!frame) return release(id);
-    const kind = String.fromCharCode(frame[0]);
-    if ("PBDCE".includes(kind)) extended = true;
+    const kind = classifyFrame(frame);
+    if (kind === "extended") extended = true;
     const count = await upstream.enqueue(id, frame, send);
-    if (kind === "S") extended = false;
+    if (kind === "sync") extended = false;
     owner = extended || db.isInTransaction() ? id : null;
     return count;
   }

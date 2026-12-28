@@ -107,7 +107,7 @@ class TestEnhancedStopMethod:
         child.terminate.assert_not_called()
         child.kill.assert_not_called()
         child.wait.assert_not_called()
-        cleanup_socket.assert_called_once()
+        cleanup_socket.assert_not_called()
         assert manager.process is None
 
     def test_restart_reaps_an_unexpected_exit(

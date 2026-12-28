@@ -54,7 +54,9 @@ def _exercise(transport: str, timeout: int, refusals: int, exit_at: int) -> None
         nonlocal now
         now += delay
 
-    def factory(*_args: object) -> Mock:
+    def factory(family: int, kind: int) -> Mock:
+        assert family == (socket.AF_INET if transport == "tcp" else socket.AF_UNIX)
+        assert kind == socket.SOCK_STREAM
         sock = Mock()
         if len(sockets) < refusals:
             sock.connect.side_effect = ConnectionRefusedError
@@ -76,6 +78,9 @@ def _exercise(transport: str, timeout: int, refusals: int, exit_at: int) -> None
             wait_for_listener(child, config, schedule)
     assert len(sockets) == attempts, label
     assert all(s.connect.call_count == s.close.call_count == 1 for s in sockets), label
+    address = (config.tcp_host, 5432) if transport == "tcp" else str(Path.cwd())
+    for sock in sockets:
+        sock.connect.assert_called_once_with(address)
     assert now == min(attempts, refusals) * 0.5, label
     assert child.terminate.call_count == int(
         outcome == "deadline" and attempts < exit_at
@@ -264,3 +269,10 @@ def test_existing_incompatible_script_is_rejected(tmp_path: Path) -> None:
     (tmp_path / "pglite_manager.js").write_text("// stale bridge")
     with pytest.raises(RuntimeError, match="Incompatible PGlite manager script"):
         manager._setup_work_dir()
+
+
+@pytest.mark.parametrize("use_tcp", [False, True])
+def test_listener_capacity(use_tcp: bool) -> None:
+    """Keep both transports at the capacity exercised by the client matrix."""
+    manager = PGliteManager(PGliteConfig(use_tcp=use_tcp, tcp_port=5423))
+    assert "maxConnections: 32," in manager._listener_script()
