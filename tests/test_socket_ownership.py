@@ -14,6 +14,7 @@ import pytest
 
 from py_pglite.config import PGliteConfig
 from py_pglite.manager import PGliteManager
+from py_pglite.ownership import InvalidReadinessError
 
 
 def _listener(path: Path) -> socket.socket:
@@ -188,8 +189,9 @@ def test_probe_rejects_foreign_path_after_child_published_inode(
         path.unlink()
         peer = _listener(path)
         assert path.stat().st_ino != original_inode
-        with pytest.raises(ConnectionRefusedError, match="changed"):
+        with pytest.raises(InvalidReadinessError, match="changed"):
             manager._probe_listener(manager.config, 1.0)
+        assert manager._owned_socket_identity is None
         manager.stop()
         assert path.is_socket()
         _assert_accepts_connections(path)
@@ -410,3 +412,39 @@ def test_late_marker_survives_unconfirmed_shutdown(tmp_path: Path) -> None:
             assert not path.exists()
             assert not marker.exists()
             assert manager.process is None
+
+
+def test_generated_shutdown_failure_is_reported(tmp_path, monkeypatch, caplog):
+    """A database close failure is visible without exposing the error text."""
+    modules = _write_node_stubs(tmp_path)
+    stub = modules / "@electric-sql" / "pglite" / "index.js"
+    stub.write_text(
+        stub.read_text().replace(
+            "async close() {}", "async close() {throw Error('private detail');}"
+        )
+    )
+    monkeypatch.setenv("NODE_PATH", str(modules))
+    monkeypatch.setattr(PGliteManager, "_install_dependencies", lambda *_: None)
+    config = PGliteConfig(
+        socket_path=str(tmp_path / "db.sock"),
+        work_dir=tmp_path / "server",
+        auto_install_deps=False,
+    )
+    with PGliteManager(config) as manager:
+        child = manager.process
+    assert child.returncode == 1
+    assert caplog.text.count("Bridge shutdown failed") == 1
+    assert "private detail" not in caplog.text
+
+
+def test_pending_and_invalid_proof_are_distinct(tmp_path: Path) -> None:
+    """Only a missing publication can become valid through polling."""
+    from py_pglite.ownership import PendingReadinessError
+    from py_pglite.ownership import read_identity
+
+    marker = tmp_path / "ready"
+    with pytest.raises(PendingReadinessError):
+        read_identity(marker, 7, "generation", False)
+    marker.write_text("broken")
+    with pytest.raises(InvalidReadinessError):
+        read_identity(marker, 7, "generation", False)

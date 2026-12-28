@@ -15,6 +15,8 @@ from typing import TextIO
 
 
 _EVENTS = {
+    "stopped": (logging.INFO, "Server stopped and database closed"),
+    "shutdown-failed": (logging.ERROR, "Bridge shutdown failed"),
     "drain": (logging.DEBUG, "Bridge draining abandoned cycle"),
     "transaction=true": (logging.DEBUG, "Bridge disconnect transaction=true"),
     "transaction=false": (logging.DEBUG, "Bridge disconnect transaction=false"),
@@ -35,7 +37,10 @@ def forward_events(lines: Iterable[str], logger: logging.Logger) -> None:
             logger.warning("Bridge rejected queued frames count=%s", match[1])
 
 
-def drain_output(stream: TextIO | None, logger: logging.Logger) -> None:
+def drain_output(stream: TextIO | None, logger: logging.Logger) -> Thread | None:
     """Start one reader per live pipe, independent of subsequent restarts."""
     if isinstance(stream, TextIOBase):
-        Thread(target=forward_events, args=(stream, logger), daemon=True).start()
+        reader = Thread(target=forward_events, args=(stream, logger), daemon=True)
+        reader.start()
+        return reader
+    return None

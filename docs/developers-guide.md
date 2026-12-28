@@ -66,6 +66,12 @@ cycle with Sync and ask the bridge to roll back before releasing ownership.
 This uses the pinned server's internal queue. Recheck that contract on every
 upgrade. It does not isolate session state or named prepared statements.
 
+The ownership module distinguishes a pending marker from invalid proof.
+A probe returns the verified socket identity. Only a successful start or
+explicit cleanup records that proof. Unconfirmed shutdown keeps the marker
+available for a retry. A shutdown exception produces a fixed error event
+and a nonzero child exit status.
+
 After startup the manager drains the child pipe and forwards a fixed set of
 bridge events. Debug logs report abandoned cycles and transaction state at
 disconnect. Warnings report dropped frames, protocol failures and socket

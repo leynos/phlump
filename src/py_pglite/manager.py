@@ -23,6 +23,7 @@ import time
 from importlib.resources import files
 from pathlib import Path
 from textwrap import dedent
+from typing import TYPE_CHECKING
 from typing import Any
 
 import psutil
@@ -31,10 +32,16 @@ from py_pglite import __version__
 from py_pglite.config import PGliteConfig
 from py_pglite.diagnostics import drain_output
 from py_pglite.extensions import SUPPORTED_EXTENSIONS
+from py_pglite.ownership import InvalidReadinessError
+from py_pglite.ownership import read_identity
 from py_pglite.readiness import ProbeSchedule
 from py_pglite.readiness import connect_listener
 from py_pglite.readiness import wait_for_listener
 from py_pglite.utils import find_pglite_modules
+
+
+if TYPE_CHECKING:
+    from threading import Thread
 
 
 # Allow adjacent asyncpg connection batches to overlap while the socket server
@@ -60,6 +67,7 @@ class PGliteManager:
         self.work_dir: Path | None = None
         self._original_cwd: str | None = None
         self._shared_engine: Any | None = None
+        self._reader: Thread | None = None
         self._readiness_path: Path | None = None
         self._readiness_token: str | None = None
         self._owned_socket_identity: tuple[int, int] | None = None
@@ -174,9 +182,10 @@ class PGliteManager:
                         try {{
                             await server.stop();
                             await db.close();
-                            console.log('Server stopped and database closed');
+                            require('node:fs').writeSync(2, 'PHLUMP stopped\\n');
                         }} catch (err) {{
-                            console.error('Error during shutdown:', err);
+                            require('node:fs').writeSync(2, 'PHLUMP shutdown-failed\\n');
+                            process.exit(1);
                         }}
                         process.exit(0);
                     }}
@@ -308,71 +317,33 @@ class PGliteManager:
         """Identify the marker written by this process after its bind."""
         child = self.process
         if child is None:
-            raise ConnectionRefusedError("No child readiness signal")
+            raise InvalidReadinessError("No child readiness signal")
         marker = self._readiness_path
         if marker is None:
-            raise ConnectionRefusedError("No child readiness signal")
+            raise InvalidReadinessError("No child readiness signal")
         token = self._readiness_token
         if token is None:
-            raise ConnectionRefusedError("No child readiness signal")
+            raise InvalidReadinessError("No child readiness signal")
         return marker, child.pid, token
 
-    @staticmethod
-    def _read_marker_payload(marker: Path) -> dict[str, object]:
-        """Reject an absent, partial or malformed child marker."""
-        try:
-            payload = json.loads(marker.read_text())
-        except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ConnectionRefusedError("Child has not published readiness") from exc
-        if not isinstance(payload, dict):
-            raise ConnectionRefusedError("Invalid readiness marker")
-        return payload
-
-    @staticmethod
-    def _decimal_identity(value: object) -> int:
-        """Decode a child-published BigInt without accepting coercible values."""
-        if not isinstance(value, str) or not value.isdecimal():
-            raise ConnectionRefusedError("Invalid socket identity")
-        # A device or inode fits in 64 bits. Reject oversized input before
-        # conversion so a malformed marker cannot mask a startup exception.
-        if len(value) > 20:
-            raise ConnectionRefusedError("Invalid socket identity")
-        return int(value)
-
-    def _parse_socket_identity(self, socket: object) -> tuple[int, int] | None:
-        """Require the marker's socket payload to match this transport."""
-        if self.config.use_tcp:
-            if socket is not None:
-                raise ConnectionRefusedError("TCP readiness contained a Unix socket")
-            return None
-        if not isinstance(socket, dict):
-            raise ConnectionRefusedError("Unix readiness lacks socket identity")
-        device = self._decimal_identity(socket.get("dev"))
-        inode = self._decimal_identity(socket.get("ino"))
-        return device, inode
-
     def _readiness_marker(self) -> tuple[int, int] | None:
-        """Read only a complete marker from this child and startup generation."""
-        marker, pid, token = self._readiness_signal()
-        payload = self._read_marker_payload(marker)
-        if payload.get("pid") != pid:
-            raise ConnectionRefusedError("Readiness signal belongs to another child")
-        if payload.get("token") != token:
-            raise ConnectionRefusedError("Readiness signal belongs to another child")
-        return self._parse_socket_identity(payload.get("socket"))
+        """Read the child proof without taking ownership during a retry."""
+        return read_identity(*self._readiness_signal(), use_tcp=self.config.use_tcp)
 
-    def _probe_listener(self, config: PGliteConfig, remaining: float) -> None:
-        """Record this child's socket identity and verify it before connecting."""
+    def _probe_listener(
+        self, config: PGliteConfig, remaining: float
+    ) -> tuple[int, int] | None:
+        """Verify the endpoint and return its proof only after connecting."""
         identity = self._readiness_marker()
         if not config.use_tcp:
-            self._record_socket(identity)
             try:
                 entry = Path(config.socket_path).stat()
             except FileNotFoundError as exc:
-                raise ConnectionRefusedError("Child socket is missing") from exc
+                raise InvalidReadinessError("Child socket is missing") from exc
             if (entry.st_dev, entry.st_ino) != identity:
-                raise ConnectionRefusedError("Child socket changed after bind")
+                raise InvalidReadinessError("Child socket changed after bind")
         connect_listener(config, remaining)
+        return identity
 
     def _record_socket(self, identity: tuple[int, int] | None) -> None:
         """Retain only the identity published by this child generation."""
@@ -443,13 +414,14 @@ class PGliteManager:
                 else None,  # Create new process group on Unix
             )
 
-            wait_for_listener(
+            identity = wait_for_listener(
                 self.process,
                 self.config,
                 ProbeSchedule(probe=self._probe_listener, logger=self.logger),
             )
+            self._record_socket(identity)
+            self._reader = drain_output(self.process.stdout, self.logger)
             ready = True
-            drain_output(self.process.stdout, self.logger)
             self.logger.info("PGlite server started successfully")
 
         finally:
@@ -483,6 +455,9 @@ class PGliteManager:
             return
 
         # A failed start may publish its marker after the last probe.
+        if self._reader is not None:
+            self._reader.join(timeout=1)
+            self._reader = None
         self._capture_final_identity()
         self._clear_readiness_signal()
         self.process = None
@@ -493,7 +468,7 @@ class PGliteManager:
         if self._readiness_path is not None:
             try:
                 self._record_socket(self._readiness_marker())
-            except OSError as error:
+            except (OSError, InvalidReadinessError) as error:
                 self.logger.warning("No verified child socket at shutdown: %s", error)
 
     @staticmethod
@@ -514,8 +489,8 @@ class PGliteManager:
     def _reap_child(self, child: subprocess.Popen[str]) -> None:
         """Bound both graceful shutdown and kill escalation."""
         try:
-            child.wait(timeout=5)
-            self.logger.info("PGlite server stopped gracefully")
+            status = child.wait(timeout=5)
+            self.logger.info("PGlite child exited status=%s", status)
         except subprocess.TimeoutExpired:
             self.logger.warning(
                 "PGlite process didn't stop gracefully, force killing..."

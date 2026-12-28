@@ -21,6 +21,7 @@ from enum import auto
 from pathlib import Path
 
 from py_pglite.config import PGliteConfig
+from py_pglite.ownership import PendingReadinessError
 
 
 _LOG = logging.getLogger(__name__)
@@ -52,7 +53,7 @@ class ProbeSchedule:
 
     now: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
-    probe: Callable[[PGliteConfig, float], None] = connect_listener
+    probe: Callable[[PGliteConfig, float], tuple[int, int] | None] = connect_listener
     logger: logging.Logger = _LOG
 
 
@@ -64,18 +65,23 @@ class _Outcome(Enum):
 
 def _poll(
     process: subprocess.Popen, config: PGliteConfig, schedule: ProbeSchedule
-) -> tuple[_Outcome, int]:
+) -> tuple[_Outcome, int, tuple[int, int] | None]:
     """Stop at the first terminal event without changing the child."""
     deadline = schedule.now() + config.timeout
     attempts = 0
     last_error = "no refusal"
     while (remaining := deadline - schedule.now()) > 0:
         if process.poll() is not None:
-            return _Outcome.EXITED, attempts
+            return _Outcome.EXITED, attempts, None
         attempts += 1
         try:
-            schedule.probe(config, remaining)
-        except OSError as exc:
+            identity = schedule.probe(config, remaining)
+        except (
+            PendingReadinessError,
+            ConnectionRefusedError,
+            FileNotFoundError,
+            TimeoutError,
+        ) as exc:
             last_error = f"{type(exc).__name__}: {exc}"
             schedule.logger.debug(
                 "Listener probe refused attempt=%d remaining=%.3f error=%s",
@@ -86,19 +92,19 @@ def _poll(
             schedule.sleep(min(0.5, max(0.0, deadline - schedule.now())))
         else:
             if process.poll() is not None:
-                return _Outcome.EXITED, attempts
+                return _Outcome.EXITED, attempts, None
             if schedule.now() >= deadline:
-                return _Outcome.EXPIRED, attempts
-            return _Outcome.READY, attempts
+                return _Outcome.EXPIRED, attempts, None
+            return _Outcome.READY, attempts, identity
     schedule.logger.warning("Last listener probe result: %s", last_error)
-    return _Outcome.EXPIRED, attempts
+    return _Outcome.EXPIRED, attempts, None
 
 
 def wait_for_listener(
     process: subprocess.Popen,
     config: PGliteConfig,
     schedule: ProbeSchedule | None = None,
-) -> None:
+) -> tuple[int, int] | None:
     """Wait for the private listener and reap a child that misses its deadline."""
     active = schedule or ProbeSchedule()
     endpoint = (
@@ -110,7 +116,7 @@ def wait_for_listener(
     active.logger.info(
         "Waiting for listener endpoint=%s timeout=%s", endpoint, config.timeout
     )
-    outcome, count = _poll(process, config, active)
+    outcome, count, identity = _poll(process, config, active)
     elapsed = active.now() - start
     if outcome is _Outcome.READY:
         active.logger.info(
@@ -119,7 +125,7 @@ def wait_for_listener(
             count,
             elapsed,
         )
-        return
+        return identity
     if outcome is _Outcome.EXITED:
         active.logger.error(
             "Listener exited endpoint=%s status=%s attempts=%d",
