@@ -109,6 +109,14 @@ def _inventory(root: Path) -> dict[str, str]:
     return inventory
 
 
+def _read_metadata(path: Path) -> dict[str, object]:
+    """Treat valid JSON of the wrong shape like other malformed metadata."""
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected a JSON object in {path}")
+    return data
+
+
 def _packages_match(modules: Path, dependencies: object) -> bool:
     """Check the installed package identities, not just their directory names."""
     if not isinstance(dependencies, dict):
@@ -120,7 +128,7 @@ def _packages_match(modules: Path, dependencies: object) -> bool:
     ):
         return False
     return all(
-        json.loads((modules / package / "package.json").read_text()).get("version")
+        _read_metadata(modules / package / "package.json").get("version")
         == pinned_version
         for package, pinned_version in dependencies.items()
     )
@@ -132,7 +140,7 @@ def _verify(entry: Path, expected: dict[str, object]) -> ProvisionedRuntime | No
     if not receipt_path.is_file() or not modules.is_dir():
         return None
     try:
-        receipt = json.loads(receipt_path.read_text())
+        receipt = _read_metadata(receipt_path)
         is_expected = all(
             receipt.get(field) == value for field, value in expected.items()
         )
