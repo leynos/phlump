@@ -83,7 +83,10 @@ class TestSQLAlchemyAsyncFixtures:
         assert pglite_async_sqlalchemy_manager.is_running()
 
         # Should be able to restart
-        pglite_async_sqlalchemy_manager.restart()
+        previous = pglite_async_sqlalchemy_manager.process
+        await pglite_async_sqlalchemy_manager.restart()
+        assert previous.poll() is not None
+        assert pglite_async_sqlalchemy_manager.process is not previous
         assert pglite_async_sqlalchemy_manager.is_running()
 
         # Should be able to check readiness

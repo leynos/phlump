@@ -7,9 +7,11 @@ integration cases exercise the generated JavaScript listener with Node.
 
 import logging
 import socket
+import subprocess
 
 from pathlib import Path
 from unittest.mock import Mock
+from unittest.mock import call
 
 import pytest
 
@@ -185,13 +187,42 @@ def test_child_exit_during_successful_probe_is_not_ready() -> None:
 
 
 def test_manager_configures_readiness_logging() -> None:
-    """Its log level must apply to startup diagnostics too."""
-    PGliteManager(PGliteConfig(log_level="INFO"))
-    PGliteManager(PGliteConfig(log_level="DEBUG"))
-    readiness_logger = logging.getLogger("py_pglite.readiness")
-    assert readiness_logger.isEnabledFor(logging.DEBUG)
-    assert readiness_logger.handlers[0].level == logging.DEBUG
-    assert logging.getLogger("py_pglite.manager").handlers[0].level == logging.DEBUG
+    """One manager must not reconfigure another or an application handler."""
+    shared = logging.getLogger("py_pglite.readiness")
+    before = list(shared.handlers), shared.level
+    info = PGliteManager(PGliteConfig(log_level="INFO"))
+    debug = PGliteManager(PGliteConfig(log_level="DEBUG"))
+    assert not info.logger.isEnabledFor(logging.DEBUG)
+    assert debug.logger.isEnabledFor(logging.DEBUG)
+    assert (shared.handlers, shared.level) == before
+
+
+@pytest.mark.parametrize("signal_error", [True, False])
+def test_cleanup_cannot_displace_the_deadline(
+    caplog: pytest.LogCaptureFixture, signal_error: bool
+) -> None:
+    """A stalled child must never force an unbounded wait."""
+    child = Mock()
+    child.poll.return_value = None
+    if signal_error:
+        child.terminate.side_effect = PermissionError("signal rejected")
+    child.wait.side_effect = subprocess.TimeoutExpired("node", 5)
+    schedule = ProbeSchedule(
+        now=Mock(side_effect=[0, 0, 0, 1, 1, 1]),
+        sleep=Mock(),
+        probe=Mock(
+            side_effect=ConnectionRefusedError("Child socket changed after bind")
+        ),
+    )
+    with pytest.raises(RuntimeError, match="failed to start within"):
+        wait_for_listener(child, PGliteConfig(timeout=1), schedule)
+    assert "Child socket changed after bind" in caplog.text
+    assert "shutdown" in caplog.text
+    if signal_error:
+        child.wait.assert_not_called()
+    else:
+        child.kill.assert_called_once_with()
+        assert child.wait.call_args_list == [call(timeout=5), call(timeout=2)]
 
 
 @pytest.fixture(scope="module")

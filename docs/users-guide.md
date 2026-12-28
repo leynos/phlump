@@ -35,3 +35,11 @@ uv add --dev "py-pglite[asyncpg] @ git+https://github.com/leynos/phlump.git@${PH
 ```
 
 Check that the lockfile records the same revision before starting tests.
+
+### Recover from an unconfirmed shutdown
+
+If shutdown fails, the manager logs the failure and retains its process
+handle. Retry `stop()` on the same manager. Check that `manager.process`
+is `None` before reusing the endpoint. Use `await manager.restart()` and
+`await manager.stop()` with the asynchronous SQLAlchemy manager. Both forms
+of `restart()` raise `RuntimeError` if shutdown remains unconfirmed.

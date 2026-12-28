@@ -53,6 +53,7 @@ class ProbeSchedule:
     now: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
     probe: Callable[[PGliteConfig, float], None] = connect_listener
+    logger: logging.Logger = _LOG
 
 
 class _Outcome(Enum):
@@ -67,6 +68,7 @@ def _poll(
     """Stop at the first terminal event without changing the child."""
     deadline = schedule.now() + config.timeout
     attempts = 0
+    last_error = "no refusal"
     while (remaining := deadline - schedule.now()) > 0:
         if process.poll() is not None:
             return _Outcome.EXITED, attempts
@@ -74,7 +76,8 @@ def _poll(
         try:
             schedule.probe(config, remaining)
         except OSError as exc:
-            _LOG.debug(
+            last_error = f"{type(exc).__name__}: {exc}"
+            schedule.logger.debug(
                 "Listener probe refused attempt=%d remaining=%.3f error=%s",
                 attempts,
                 remaining,
@@ -87,6 +90,7 @@ def _poll(
             if schedule.now() >= deadline:
                 return _Outcome.EXPIRED, attempts
             return _Outcome.READY, attempts
+    schedule.logger.warning("Last listener probe result: %s", last_error)
     return _Outcome.EXPIRED, attempts
 
 
@@ -103,11 +107,13 @@ def wait_for_listener(
         else f"unix:{config.socket_path}"
     )
     start = active.now()
-    _LOG.info("Waiting for listener endpoint=%s timeout=%s", endpoint, config.timeout)
+    active.logger.info(
+        "Waiting for listener endpoint=%s timeout=%s", endpoint, config.timeout
+    )
     outcome, count = _poll(process, config, active)
     elapsed = active.now() - start
     if outcome is _Outcome.READY:
-        _LOG.info(
+        active.logger.info(
             "Listener ready endpoint=%s attempts=%d elapsed=%.3f",
             endpoint,
             count,
@@ -115,7 +121,7 @@ def wait_for_listener(
         )
         return
     if outcome is _Outcome.EXITED:
-        _LOG.error(
+        active.logger.error(
             "Listener exited endpoint=%s status=%s attempts=%d",
             endpoint,
             process.returncode,
@@ -124,13 +130,16 @@ def wait_for_listener(
         raise RuntimeError(
             f"PGlite process died during startup. Output: {_startup_output(process)}"
         )
-    _LOG.warning(
+    active.logger.warning(
         "Listener deadline expired endpoint=%s attempts=%d elapsed=%.3f",
         endpoint,
         count,
         elapsed,
     )
-    _stop_stalled_child(process)
+    try:
+        _stop_stalled_child(process, active.logger)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        active.logger.error("Listener shutdown unconfirmed: %s", error)
     raise RuntimeError(
         f"PGlite server failed to start within {config.timeout} seconds at {endpoint}"
     )
@@ -145,13 +154,13 @@ def _startup_output(process: subprocess.Popen) -> str:
     return stdout[:1000] if stdout else "No output"
 
 
-def _stop_stalled_child(process: subprocess.Popen) -> None:
+def _stop_stalled_child(process: subprocess.Popen, logger: logging.Logger) -> None:
     """Escalate only if the child ignores termination."""
     if process.poll() is None:
         process.terminate()
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            _LOG.warning("Listener ignored termination, escalating to kill")
+            logger.warning("Listener ignored termination, escalating to kill")
             process.kill()
-            process.wait()
+            process.wait(timeout=2)

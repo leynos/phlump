@@ -199,7 +199,7 @@ def test_probe_rejects_foreign_path_after_child_published_inode(
             peer.close()
 
 
-@pytest.mark.parametrize("invalid_field", ["pid", "token", "socket"])
+@pytest.mark.parametrize("invalid_field", ["pid", "token", "socket", "oversize"])
 def test_unproven_marker_never_claims_a_socket(
     tmp_path: Path, invalid_field: str
 ) -> None:
@@ -212,9 +212,11 @@ def test_unproven_marker_never_claims_a_socket(
         manager._readiness_path = tmp_path / "ready"
         manager._readiness_token = "token"
         marker = _socket_marker(path, pid=12345, token="token")
-        marker[invalid_field] = "unproven"
+        if invalid_field == "oversize":
+            marker["socket"] = {"dev": "2", "ino": "1" * 5000}
+        else:
+            marker[invalid_field] = "unproven"
         manager._readiness_path.write_text(json.dumps(marker))
-        manager._clear_readiness_signal()
         manager.stop()
         assert path.is_socket()
 
@@ -258,9 +260,11 @@ exports.PGLiteSocketServer = class {
     this.listener = net.createServer();
     this.queryQueue = {enqueue: async () => 0,
       clearTransactionIfNeeded: async () => {}, getQueueLength: () => 0};
+    this.originalQueue = this.queryQueue;
   }
   addEventListener(name, callback) { if (name === 'listening') this.ready = callback; }
   async start() {
+    if (this.originalQueue === this.queryQueue) throw Error('missing cycle protection');
     await new Promise((resolve, reject) => {
       this.listener.once('error', reject);
       this.listener.listen(this.address, () => { this.ready(); resolve(); });
@@ -366,3 +370,39 @@ def test_unpublished_bind_requires_a_fresh_private_path(
             assert live.is_running()
         _assert_accepts_connections(path)
         assert peer.fileno() >= 0
+
+
+def test_late_marker_survives_unconfirmed_shutdown(tmp_path: Path) -> None:
+    """Recover a bind published after the first cleanup attempt failed."""
+    path = tmp_path / ".s.PGSQL.5432"
+    manager = PGliteManager(PGliteConfig(socket_path=str(path), work_dir=tmp_path))
+    child = Mock(pid=12345)
+    child.poll.return_value = None
+    with (
+        patch.object(manager, "_setup_work_dir", return_value=tmp_path),
+        patch.object(manager, "_kill_existing_processes", create=True),
+        patch.object(manager, "_install_dependencies"),
+        patch("py_pglite.manager.find_pglite_modules", return_value=None),
+        patch("py_pglite.manager.subprocess.Popen", return_value=child) as spawn,
+        patch(
+            "py_pglite.manager.wait_for_listener", side_effect=RuntimeError("deadline")
+        ),
+        patch.object(manager, "_signal_child", side_effect=PermissionError),
+    ):
+        with pytest.raises(RuntimeError, match="deadline"):
+            manager.start()
+        env = spawn.call_args.kwargs["env"]
+        marker = Path(env["PY_PGLITE_READY_FILE"])
+        with _listener(path):
+            payload = _socket_marker(
+                path, pid=child.pid, token=env["PY_PGLITE_READY_TOKEN"]
+            )
+            marker.write_text(json.dumps(payload))
+            with pytest.raises(RuntimeError, match="shutdown"):
+                manager.restart()
+            assert path.is_socket()
+            child.poll.return_value = 1
+            manager.stop()
+            assert not path.exists()
+            assert not marker.exists()
+            assert manager.process is None

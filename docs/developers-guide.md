@@ -39,7 +39,15 @@ A generated schedule also varies deadlines, refusals and child exit. A
 child exit reports bounded output. On expiry terminate a live child, wait
 up to five seconds and escalate to kill if needed. Skip termination if the
 child exited at the deadline. Logs identify endpoint, attempts and elapsed
-time. Enable debug logging to inspect refused probes.
+time. The deadline warning includes the last refusal. Each manager owns
+its logger and passes it to the probe schedule. Enable debug logging to
+inspect individual attempts.
+
+Bound the wait after a kill to two seconds. If shutdown cannot be confirmed,
+retain the child and marker until a subsequent stop observes exit. This
+allows a late bind to publish its identity without changing the original
+startup error. The manager owns the marker because the proof must outlive
+a single poll schedule and remain tied to the child across cleanup retries.
 
 Each manager owns one child. Never scan other processes to stop a test
 server. Verify this with the peer-survival test in

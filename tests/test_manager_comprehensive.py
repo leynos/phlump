@@ -45,25 +45,9 @@ class TestPGliteManagerInitialization:
         """Test logger configuration during initialization."""
         config = PGliteConfig(log_level="DEBUG")
 
-        with (
-            patch("logging.getLogger") as mock_get_logger,
-            patch("logging.StreamHandler") as mock_handler_class,
-        ):
-            mock_logger = Mock()
-            mock_logger.handlers = []  # No existing handlers
-            mock_logger.addHandler.side_effect = mock_logger.handlers.append
-            mock_handler = Mock()
-            mock_get_logger.return_value = mock_logger
-            mock_handler_class.return_value = mock_handler
-
-            manager = PGliteManager(config)  # noqa: F841
-
-            assert [call.args[0] for call in mock_get_logger.call_args_list] == [
-                "py_pglite.manager",
-                "py_pglite.readiness",
-            ]
-            mock_handler_class.assert_called_once()
-            mock_logger.addHandler.assert_called_once_with(mock_handler)
+        manager = PGliteManager(config)
+        assert manager.logger.level == config.log_level_int
+        assert len(manager.logger.handlers) == 1
 
 
 class TestPGliteManagerContextManager:
@@ -719,7 +703,9 @@ class TestRestartFunctionality:
         manager.process = Mock(pid=1234)
 
         with (
-            patch.object(manager, "stop") as mock_stop,
+            patch.object(
+                manager, "stop", side_effect=lambda: setattr(manager, "process", None)
+            ) as mock_stop,
             patch.object(manager, "start") as mock_start,
         ):
             manager.restart()

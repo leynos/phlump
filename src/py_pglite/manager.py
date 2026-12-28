@@ -63,19 +63,10 @@ class PGliteManager:
         self._readiness_token: str | None = None
         self._owned_socket_identity: tuple[int, int] | None = None
 
-        # Set up logging
-        self.logger = logging.getLogger(__name__)
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setLevel(self.config.log_level_int)
-        if not self.logger.handlers:
-            self.logger.addHandler(handler)
-        self.logger.handlers[0].setLevel(self.config.log_level_int)
-        self.logger.setLevel(self.config.log_level_int)
-        readiness_logger = logging.getLogger("py_pglite.readiness")
-        if not readiness_logger.handlers:
-            readiness_logger.addHandler(self.logger.handlers[0])
-        readiness_logger.handlers[0].setLevel(self.config.log_level_int)
-        readiness_logger.setLevel(self.config.log_level_int)
+        # Keep each server's diagnostics independent of other managers and
+        # handlers installed by the embedding application.
+        self.logger = logging.Logger(__name__, self.config.log_level_int)
+        self.logger.addHandler(logging.StreamHandler(sys.stdout))
 
     def __enter__(self) -> "PGliteManager":
         """Context manager entry."""
@@ -294,13 +285,13 @@ class PGliteManager:
             )
             self.logger.info(f"npm install completed: {result.stdout}")
 
+    @staticmethod
+    def _new_readiness_token() -> str:
+        """Give each spawn its own proof even when a PID is reused."""
+        return secrets.token_hex(16)
+
     def _clear_readiness_signal(self) -> None:
-        """Capture child-published ownership before removing its private marker."""
-        try:
-            self._record_socket(self._readiness_marker())
-        except OSError:
-            # A child that never bound has no socket identity to release.
-            pass
+        """Discard proof only after successful startup or confirmed exit."""
         marker, self._readiness_path = self._readiness_path, None
         self._readiness_token = None
         if marker is not None:
@@ -339,6 +330,10 @@ class PGliteManager:
         """Decode a child-published BigInt without accepting coercible values."""
         if not isinstance(value, str) or not value.isdecimal():
             raise ConnectionRefusedError("Invalid socket identity")
+        # A device or inode fits in 64 bits. Reject oversized input before
+        # conversion so a malformed marker cannot mask a startup exception.
+        if len(value) > 20:
+            raise ConnectionRefusedError("Invalid socket identity")
         return int(value)
 
     def _parse_socket_identity(self, socket: object) -> tuple[int, int] | None:
@@ -364,7 +359,7 @@ class PGliteManager:
         return self._parse_socket_identity(payload.get("socket"))
 
     def _probe_listener(self, config: PGliteConfig, remaining: float) -> None:
-        """Accept only this child's bound listener before connecting to it."""
+        """Record this child's socket identity and verify it before connecting."""
         identity = self._readiness_marker()
         if not config.use_tcp:
             self._record_socket(identity)
@@ -418,7 +413,7 @@ class PGliteManager:
                 env["NODE_PATH"] = str(node_modules_path)
                 self.logger.info(f"Setting NODE_PATH to: {node_modules_path}")
 
-            self._readiness_token = secrets.token_hex(16)
+            self._readiness_token = self._new_readiness_token()
             self._readiness_path = (
                 self.work_dir / f".pglite-ready-{self._readiness_token}"
             )
@@ -442,25 +437,29 @@ class PGliteManager:
             )
 
             wait_for_listener(
-                self.process, self.config, ProbeSchedule(probe=self._probe_listener)
+                self.process,
+                self.config,
+                ProbeSchedule(probe=self._probe_listener, logger=self.logger),
             )
             ready = True
             self.logger.info("PGlite server started successfully")
 
         finally:
             try:
-                self._clear_readiness_signal()
                 # A failed __enter__ never reaches __exit__. Only the synchronous
                 # process layer has started, even for an async engine adapter.
-                if not ready:
+                if ready:
+                    self._clear_readiness_signal()
+                else:
                     PGliteManager.stop(self)
             finally:
                 if self._original_cwd:
                     os.chdir(self._original_cwd)
 
     def stop(self) -> None:
-        """Stop the PGlite server."""
+        """Log unconfirmed shutdown and retain process and proof for retry."""
         if self.process is None:
+            self._clear_readiness_signal()
             return
 
         try:
@@ -475,8 +474,19 @@ class PGliteManager:
             self.logger.error("Cannot confirm PGlite shutdown: %s", error)
             return
 
+        # A failed start may publish its marker after the last probe.
+        self._capture_final_identity()
+        self._clear_readiness_signal()
         self.process = None
         self._release_socket()
+
+    def _capture_final_identity(self) -> None:
+        """Only a reaped child's final publication can no longer change."""
+        if self._readiness_path is not None:
+            try:
+                self._record_socket(self._readiness_marker())
+            except OSError as error:
+                self.logger.warning("No verified child socket at shutdown: %s", error)
 
     @staticmethod
     def _signal_child(child: subprocess.Popen[str], number: int) -> None:
@@ -605,6 +615,8 @@ class PGliteManager:
         """
         if self.process is not None:
             self.stop()
+            if self.process is not None:
+                raise RuntimeError("Cannot restart before confirming shutdown")
         self.start()
 
     def get_psycopg_uri(self) -> str:
