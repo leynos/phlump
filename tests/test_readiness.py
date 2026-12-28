@@ -318,14 +318,6 @@ def test_private_unix_listener_starts_from_generated_script(
             client.connect(config.socket_path)
 
 
-def test_existing_incompatible_script_is_rejected(tmp_path: Path) -> None:
-    """A stale bridge cannot silently omit the readiness event."""
-    manager = PGliteManager(PGliteConfig(work_dir=tmp_path))
-    (tmp_path / "pglite_manager.js").write_text("// stale bridge")
-    with pytest.raises(RuntimeError, match="Incompatible PGlite manager script"):
-        manager._setup_work_dir()
-
-
 @pytest.mark.parametrize("use_tcp", [False, True])
 def test_listener_capacity(use_tcp: bool) -> None:
     """Keep both transports at the capacity exercised by the client matrix."""

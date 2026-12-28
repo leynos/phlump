@@ -4,9 +4,9 @@
 only its child, and supplies framework-specific connection settings. Startup
 delegates bounded TCP and Unix polling to ``readiness.wait_for_listener``.
 The generated JavaScript loads the packaged ``cycles.cjs`` protocol adapter,
-configures extensions from ``extensions``, and reports its listening event
-with a per-start token. ``utils`` locates Node dependencies and checks legacy
-connections; the SQLAlchemy manager subclasses this lifecycle. A failed
+configures selected extensions, and reports its listening event
+with a per-start token. ``utils`` locates Node dependencies and
+``provisioning`` verifies the locked dependency tree. A failed
 readiness deadline terminates the child and escalates to kill after five
 seconds. Readiness diagnostics use the configured log level.
 """
@@ -26,14 +26,14 @@ from textwrap import dedent
 from typing import TYPE_CHECKING
 from typing import Any
 
-import psutil
-
-from py_pglite import __version__
 from py_pglite.config import PGliteConfig
 from py_pglite.diagnostics import drain_output
 from py_pglite.extensions import SUPPORTED_EXTENSIONS
 from py_pglite.ownership import InvalidReadinessError
 from py_pglite.ownership import read_identity
+from py_pglite.provisioning import ProvisioningError
+from py_pglite.provisioning import _manifest_bytes
+from py_pglite.provisioning import provision_dependencies
 from py_pglite.readiness import ProbeSchedule
 from py_pglite.readiness import connect_listener
 from py_pglite.readiness import wait_for_listener
@@ -65,7 +65,6 @@ class PGliteManager:
         self.config = config or PGliteConfig()
         self.process: subprocess.Popen[str] | None = None
         self.work_dir: Path | None = None
-        self._original_cwd: str | None = None
         self._shared_engine: Any | None = None
         self._reader: Thread | None = None
         self._readiness_path: Path | None = None
@@ -96,33 +95,20 @@ class PGliteManager:
         else:
             work_dir = Path(tempfile.mkdtemp(prefix="py-pglite-"))
 
-        # Create package.json if it doesn't exist
+        # Keep the private work directory's manifest aligned with the pinned
+        # runtime. The immutable modules themselves live in the shared cache.
         package_json = work_dir / "package.json"
         if not package_json.exists():
-            package_content = {
-                "name": "py-pglite-env",
-                "version": __version__,
-                "description": "PGlite test environment for py-pglite",
-                "scripts": {"start": "node pglite_manager.js"},
-                "dependencies": {
-                    "@electric-sql/pglite": "0.5.17",
-                    "@electric-sql/pglite-pgvector": "0.0.18",
-                    "@electric-sql/pglite-socket": "0.2.20",
-                },
-            }
-            with open(package_json, "w") as f:
-                json.dump(package_content, f, indent=2)
+            with open(package_json, "w") as manifest_file:
+                manifest_file.write(_manifest_bytes()[0].decode())
 
-        # Create pglite_manager.js if it doesn't exist
+        # Refuse a stale script so a prior bridge cannot mask the pinned one.
         manager_js = work_dir / "pglite_manager.js"
-        script = self._listener_script()
-        if manager_js.exists():
-            if manager_js.read_text() != script:
-                raise RuntimeError(f"Incompatible PGlite manager script: {manager_js}")
-        else:
-            with open(manager_js, "w") as f:
-                f.write(script)
-
+        js_content = self._listener_script()
+        if not manager_js.exists():
+            manager_js.write_text(js_content)
+        elif manager_js.read_text() != js_content:
+            raise ProvisioningError(f"Incompatible PGlite manager script: {manager_js}")
         return work_dir
 
     def _listener_script(self) -> str:
@@ -240,64 +226,31 @@ class PGliteManager:
             except Exception as e:
                 self.logger.warning(f"Failed to clean up socket: {e}")
 
-    def _assert_socket_available(self) -> None:
-        """Protect another server's socket from replacement during startup."""
-        if not self.config.use_tcp and Path(self.config.socket_path).exists():
-            raise RuntimeError(
-                f"PGlite socket already exists: {self.config.socket_path}"
-            )
-
-    def _kill_existing_processes(self) -> None:
-        """Kill any existing PGlite processes that might conflict with this socket."""
-        try:
-            # Fix for issue #31: Compare work directory, not socket directory
-            # Socket and work directories are different by design for isolation
-            # Use work_dir if available, otherwise fall back to socket directory
-            if hasattr(self, "work_dir") and self.work_dir:
-                my_target_dir = str(self.work_dir)
-                comparison_type = "work directory"
-            else:
-                my_target_dir = str(Path(self.config.socket_path).parent)
-                comparison_type = "socket directory"
-
-            for proc in psutil.process_iter(["pid", "name", "cmdline", "cwd"]):
-                if proc.info["cmdline"] and any(
-                    "pglite_manager.js" in cmd for cmd in proc.info["cmdline"]
-                ):
-                    # Use exact directory match to avoid killing processes in similar paths
-                    try:
-                        proc_cwd = proc.info.get("cwd", "")
-                        if proc_cwd == my_target_dir:
-                            pid = proc.info["pid"]
-                            self.logger.info(
-                                f"Killing existing PGlite process: {pid} (matching {comparison_type})"
-                            )
-                            proc.kill()
-                            proc.wait(timeout=5)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        # Process already gone or can't access it
-                        continue
-        except Exception as e:
-            self.logger.warning(f"Error killing existing PGlite processes: {e}")
-
     def _install_dependencies(self, work_dir: Path) -> None:
-        """Install npm dependencies if needed."""
-        if not self.config.auto_install_deps:
-            return
+        """Attach the verified shared runtime to a private process directory."""
+        package_json = work_dir / "package.json"
+        if package_json.exists() and package_json.read_bytes() != _manifest_bytes()[0]:
+            raise ProvisioningError(f"Incompatible package manifest: {package_json}")
+        modules = work_dir / "node_modules"
+        if modules.exists() and not modules.is_symlink():
+            raise ProvisioningError(f"Unverified external node_modules: {modules}")
+        self._attach_modules(modules)
 
-        node_modules = work_dir / "node_modules"
-        if self.config.node_modules_check and not node_modules.exists():
-            self.logger.info("Installing npm dependencies...")
-            # nosec B603,B607 - npm install with fixed args, safe for testing library
-            result = subprocess.run(
-                ["npm", "install"],
-                cwd=work_dir,
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=60,  # Add timeout for npm install
-            )
-            self.logger.info(f"npm install completed: {result.stdout}")
+    def _attach_modules(self, modules: Path) -> None:
+        """Use a verified link without replacing a caller's directory."""
+        runtime = provision_dependencies(
+            self.config.dependency_cache_dir,
+            offline=self.config.dependency_offline or not self.config.auto_install_deps,
+            timeout=self.config.dependency_install_timeout,
+            retries=self.config.dependency_install_retries,
+            npm_binary=self.config.npm_binary,
+            node_binary=self.config.node_binary,
+        )
+        if modules.is_symlink():
+            if modules.resolve() != runtime.node_modules.resolve():
+                raise ProvisioningError(f"Incompatible node_modules link: {modules}")
+        else:
+            modules.symlink_to(runtime.node_modules, target_is_directory=True)
 
     @staticmethod
     def _new_readiness_token() -> str:
@@ -356,6 +309,13 @@ class PGliteManager:
                 "Published socket identity mismatch at %s", self.config.socket_path
             )
 
+    def _assert_socket_available(self) -> None:
+        """Protect another server's socket from replacement during startup."""
+        if not self.config.use_tcp and Path(self.config.socket_path).exists():
+            raise RuntimeError(
+                f"PGlite socket already exists: {self.config.socket_path}"
+            )
+
     def start(self) -> None:
         """Start the PGlite server."""
         if self.process is not None:
@@ -365,15 +325,8 @@ class PGliteManager:
         # Setup work directory first so it's available for cleanup logic
         self.work_dir = self._setup_work_dir()
 
-        # An existing Unix socket may belong to another live process.
+        # Never remove a socket belonging to another manager.
         self._assert_socket_available()
-
-        # Setup
-        self._kill_existing_processes()
-
-        self._original_cwd = os.getcwd()
-        os.chdir(self.work_dir)
-        ready = False
 
         try:
             # Install dependencies
@@ -404,16 +357,15 @@ class PGliteManager:
             self.logger.info("Starting PGlite server...")
             # nosec B603,B607 - node with fixed script, safe for testing library
             self.process = subprocess.Popen(
-                ["node", "pglite_manager.js"],
+                [self.config.node_binary, "pglite_manager.js"],
+                cwd=self.work_dir,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,  # Combine stderr with stdout
                 text=True,
                 bufsize=0,  # Unbuffered for real-time monitoring
                 universal_newlines=True,
                 env=env,
-                preexec_fn=os.setsid
-                if hasattr(os, "setsid")
-                else None,  # Create new process group on Unix
+                start_new_session=callable(getattr(os, "setsid", None)),
             )
 
             identity = wait_for_listener(
@@ -423,22 +375,19 @@ class PGliteManager:
             )
             self._record_socket(identity)
             self._reader = drain_output(self.process.stdout, self.logger)
-            ready = True
             self.logger.info("PGlite server started successfully")
 
-        finally:
-            try:
-                # A failed __enter__ never reaches __exit__. Only the synchronous
-                # process layer has started, even for an async engine adapter.
-                if ready:
-                    self._clear_readiness_signal()
-                else:
-                    PGliteManager.stop(self)
-            finally:
-                if self._original_cwd:
-                    os.chdir(self._original_cwd)
+        except BaseException:
+            self._stop_process()
+            raise
+        else:
+            self._clear_readiness_signal()
 
     def stop(self) -> None:
+        """Reap this manager's child and release its private socket."""
+        self._stop_process()
+
+    def _stop_process(self) -> None:
         """Log unconfirmed shutdown and retain process and proof for retry."""
         if self.process is None:
             self._clear_readiness_signal()
@@ -502,7 +451,7 @@ class PGliteManager:
             self.logger.info("PGlite server stopped forcefully")
 
     def _release_socket(self) -> None:
-        """Remove only the socket inode observed for this child generation."""
+        """Leave another listener's replacement inode intact."""
         identity, self._owned_socket_identity = self._owned_socket_identity, None
         if not self.config.cleanup_on_exit or self.config.use_tcp:
             return

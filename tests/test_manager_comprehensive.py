@@ -1,18 +1,18 @@
 """Comprehensive tests for PGlite manager module."""
 
+import json
 import subprocess
 import tempfile
 
 from pathlib import Path
 from unittest.mock import Mock
-from unittest.mock import call
 from unittest.mock import patch
 
-import psutil
 import pytest
 
 from py_pglite.config import PGliteConfig
 from py_pglite.manager import PGliteManager
+from py_pglite.provisioning import ProvisioningError
 
 
 class TestPGliteManagerInitialization:
@@ -25,7 +25,7 @@ class TestPGliteManagerInitialization:
         assert isinstance(manager.config, PGliteConfig)
         assert manager.process is None
         assert manager.work_dir is None
-        assert manager._original_cwd is None
+        assert manager._owned_socket_identity is None
         assert manager._shared_engine is None
         assert manager.logger is not None
 
@@ -103,104 +103,49 @@ class TestWorkingDirectorySetup:
             assert (work_path / "pglite_manager.js").exists()
 
     def test_setup_work_dir_creates_temp_dir(self):
-        """Test work directory setup creates temporary directory."""
+        """An omitted work directory is private and contains runtime files."""
         manager = PGliteManager()
+        result = manager._setup_work_dir()
+        assert result.name.startswith("py-pglite-")
+        assert (result / "package.json").is_file()
+        assert (result / "pglite_manager.js").is_file()
 
-        with patch("tempfile.mkdtemp") as mock_mkdtemp:
-            mock_mkdtemp.return_value = "/tmp/py-pglite-test123"
+    def test_package_json_creation(self, tmp_path):
+        """Work directories use the pinned bundled manifest."""
+        manager = PGliteManager(PGliteConfig(work_dir=tmp_path))
+        manager._setup_work_dir()
+        manifest = json.loads((tmp_path / "package.json").read_text())
+        assert manifest["dependencies"]["@electric-sql/pglite"] == "0.5.17"
 
-            with (
-                patch("pathlib.Path.exists", return_value=False),
-                patch("builtins.open", mock_open_write()) as mock_open,  # noqa: F841
-            ):
-                result = manager._setup_work_dir()
+    def test_pglite_manager_js_creation_no_extensions(self, tmp_path):
+        """Generated script loads the pinned socket bridge."""
+        manager = PGliteManager(PGliteConfig(work_dir=tmp_path))
+        manager._setup_work_dir()
+        script = (tmp_path / "pglite_manager.js").read_text()
+        assert "require('@electric-sql/pglite-socket')" in script
 
-                assert str(result) == "/tmp/py-pglite-test123"
-                mock_mkdtemp.assert_called_once_with(prefix="py-pglite-")
+    def test_pglite_manager_js_creation_with_extensions(self, tmp_path):
+        """Configured extensions appear in the private script."""
+        config = PGliteConfig(work_dir=tmp_path, extensions=["pgvector"])
+        PGliteManager(config)._setup_work_dir()
+        script = (tmp_path / "pglite_manager.js").read_text()
+        assert "require('@electric-sql/pglite-pgvector')" in script
 
-    def test_package_json_creation(self):
-        """Test package.json file creation."""
-        manager = PGliteManager()
+    def test_existing_files_not_overwritten(self, tmp_path):
+        """Compatible files remain unchanged across manager starts."""
+        manager = PGliteManager(PGliteConfig(work_dir=tmp_path))
+        manager._setup_work_dir()
+        manifest = (tmp_path / "package.json").read_bytes()
+        script = (tmp_path / "pglite_manager.js").read_bytes()
 
-        with (
-            patch("tempfile.mkdtemp", return_value="/tmp/test"),
-            patch("pathlib.Path.mkdir"),
-            patch("pathlib.Path.exists", return_value=False),
-            patch("builtins.open", mock_open_write()) as mock_open,
-        ):
-            manager._setup_work_dir()
+        manager._setup_work_dir()
 
-            # Check package.json was written
-            package_calls = [
-                call for call in mock_open.call_args_list if "package.json" in str(call)
-            ]
-            assert len(package_calls) > 0
-
-    def test_pglite_manager_js_creation_no_extensions(self):
-        """Test pglite_manager.js creation without extensions."""
-        manager = PGliteManager()
-
-        with (
-            patch("tempfile.mkdtemp", return_value="/tmp/test"),
-            patch("pathlib.Path.mkdir"),
-            patch("pathlib.Path.exists", return_value=False),
-            patch("builtins.open", mock_open_write()) as mock_open,
-        ):
-            manager._setup_work_dir()
-
-            # Check JavaScript file was written
-            js_calls = [
-                call
-                for call in mock_open.call_args_list
-                if "pglite_manager.js" in str(call)
-            ]
-            assert len(js_calls) > 0
-
-    def test_pglite_manager_js_creation_with_extensions(self):
-        """Test pglite_manager.js creation with extensions."""
-        config = PGliteConfig(extensions=["pgvector"])
-        manager = PGliteManager(config)
-
-        with (
-            patch("tempfile.mkdtemp", return_value="/tmp/test"),
-            patch("pathlib.Path.mkdir"),
-            patch("pathlib.Path.exists", return_value=False),
-            patch("builtins.open", mock_open_write()) as mock_open,
-        ):
-            manager._setup_work_dir()
-
-            # Verify JavaScript file creation
-            js_calls = [
-                call
-                for call in mock_open.call_args_list
-                if "pglite_manager.js" in str(call)
-            ]
-            assert len(js_calls) > 0
-
-    def test_existing_files_not_overwritten(self):
-        """Test that existing package.json and JS files are not overwritten."""
-        manager = PGliteManager()
-        script = manager._listener_script()
-        read_text = Path.read_text
-
-        def existing_script(path):
-            return script if path.name == "pglite_manager.js" else read_text(path)
-
-        with (
-            patch("tempfile.mkdtemp", return_value="/tmp/test"),
-            patch("pathlib.Path.mkdir"),
-            patch("pathlib.Path.exists", return_value=True),
-            patch("pathlib.Path.read_text", existing_script),
-        ):  # Files exist
-            with patch("builtins.open") as mock_open:
-                manager._setup_work_dir()
-
-                # Should not have opened files for writing
-                mock_open.assert_not_called()
+        assert (tmp_path / "package.json").read_bytes() == manifest
+        assert (tmp_path / "pglite_manager.js").read_bytes() == script
 
 
 class TestSocketAndProcessManagement:
-    """Test socket cleanup and process management."""
+    """Test socket cleanup."""
 
     def test_cleanup_socket_success(self):
         """Test successful socket cleanup."""
@@ -237,124 +182,64 @@ class TestSocketAndProcessManagement:
             # Should not raise exception
             manager._cleanup_socket()
 
-    def test_kill_existing_processes_success(self):
-        """Test killing existing PGlite processes."""
-        config = PGliteConfig(socket_path="/tmp/pglite-socket/socket")
-        manager = PGliteManager(config)
-        # Set work_dir to simulate proper setup
-        manager.work_dir = Path("/tmp/pglite-work-dir")
-
-        mock_proc1 = Mock()
-        mock_proc1.info = {
-            "pid": 1234,
-            "name": "node",
-            "cmdline": ["node", "pglite_manager.js"],
-            "cwd": "/tmp/pglite-work-dir",  # Same directory as work_dir
-        }
-
-        mock_proc2 = Mock()
-        mock_proc2.info = {
-            "pid": 5678,
-            "name": "python",
-            "cmdline": ["python", "test.py"],
-            "cwd": "/home/user",
-        }
-
-        with patch("psutil.process_iter", return_value=[mock_proc1, mock_proc2]):
-            manager._kill_existing_processes()
-
-            # Should kill the node process but not the python process
-            mock_proc1.kill.assert_called_once()
-            mock_proc1.wait.assert_called_once_with(timeout=5)
-            mock_proc2.kill.assert_not_called()
-
-    def test_kill_existing_processes_no_work_dir(self):
-        """Test killing existing processes when work_dir is None."""
-        config = PGliteConfig()
-        manager = PGliteManager(config)
-        # work_dir is None initially
-
-        mock_proc1 = Mock()
-        mock_proc1.info = {
-            "pid": 1234,
-            "name": "node",
-            "cmdline": ["node", "pglite_manager.js"],
-            "cwd": "/tmp/some-dir",
-        }
-
-        with patch("psutil.process_iter", return_value=[mock_proc1]):
-            manager._kill_existing_processes()
-
-            # Should not kill any processes when work_dir is None
-            mock_proc1.kill.assert_not_called()
-
-    def test_kill_existing_processes_exception_handling(self):
-        """Test exception handling in process killing."""
-        manager = PGliteManager()
-
-        with patch("psutil.process_iter", side_effect=Exception("psutil error")):
-            # Should not raise exception
-            manager._kill_existing_processes()
-
 
 class TestDependencyInstallation:
     """Test npm dependency installation."""
 
-    def test_install_dependencies_disabled(self):
-        """Test dependency installation when disabled."""
-        config = PGliteConfig(auto_install_deps=False)
+    def test_install_dependencies_disabled(self, tmp_path):
+        """Disabling installs still requires a verified warm cache."""
+        config = PGliteConfig(auto_install_deps=False, work_dir=tmp_path)
         manager = PGliteManager(config)
+        modules = tmp_path / "cached" / "node_modules"
+        modules.mkdir(parents=True)
+        with patch(
+            "py_pglite.manager.provision_dependencies",
+            return_value=Mock(node_modules=modules),
+        ) as provision:
+            manager._install_dependencies(tmp_path)
+        assert provision.call_args.kwargs["offline"] is True
 
-        with patch("subprocess.run") as mock_run:
-            manager._install_dependencies(Path("/tmp/test"))
-
-            mock_run.assert_not_called()
-
-    def test_install_dependencies_node_modules_exists(self):
-        """Test dependency installation when node_modules exists."""
-        config = PGliteConfig(auto_install_deps=True, node_modules_check=True)
+    def test_install_dependencies_reuses_verified_tree(self, tmp_path):
+        """A manager attaches the provisioned modules to its private tree."""
+        config = PGliteConfig(work_dir=tmp_path)
         manager = PGliteManager(config)
+        modules = tmp_path / "cached" / "node_modules"
+        modules.mkdir(parents=True)
+        runtime = Mock(node_modules=modules)
+        with patch(
+            "py_pglite.manager.provision_dependencies", return_value=runtime
+        ) as provision:
+            manager._install_dependencies(tmp_path)
+            manager._install_dependencies(tmp_path)
+        assert (tmp_path / "node_modules").resolve() == modules
+        assert provision.call_count == 2
 
-        with (
-            patch("pathlib.Path.exists", return_value=True),
-            patch("subprocess.run") as mock_run,
+    def test_install_dependencies_rejects_external_tree(self, tmp_path):
+        """An existing unverified tree cannot bypass the pinned runtime."""
+        (tmp_path / "node_modules").mkdir()
+        modules = tmp_path / "cached" / "node_modules"
+        modules.mkdir(parents=True)
+        manager = PGliteManager(PGliteConfig(work_dir=tmp_path))
+        with patch(
+            "py_pglite.manager.provision_dependencies",
+            return_value=Mock(node_modules=modules),
         ):
-            manager._install_dependencies(Path("/tmp/test"))
+            with pytest.raises(ProvisioningError, match="Unverified external"):
+                manager._install_dependencies(tmp_path)
 
-            mock_run.assert_not_called()
-
-    def test_install_dependencies_success(self):
-        """Test successful dependency installation."""
-        config = PGliteConfig(auto_install_deps=True, node_modules_check=True)
-        manager = PGliteManager(config)
-
-        mock_result = Mock()
-        mock_result.stdout = "Dependencies installed successfully"
-
-        with (
-            patch("pathlib.Path.exists", return_value=False),
-            patch("subprocess.run", return_value=mock_result) as mock_run,
+    def test_install_dependencies_no_check(self, tmp_path):
+        """The legacy check flag cannot disable integrity verification."""
+        manager = PGliteManager(
+            PGliteConfig(work_dir=tmp_path, node_modules_check=False)
+        )
+        modules = tmp_path / "cached" / "node_modules"
+        modules.mkdir(parents=True)
+        with patch(
+            "py_pglite.manager.provision_dependencies",
+            return_value=Mock(node_modules=modules),
         ):
-            manager._install_dependencies(Path("/tmp/test"))
-
-            mock_run.assert_called_once_with(
-                ["npm", "install"],
-                cwd=Path("/tmp/test"),
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=60,
-            )
-
-    def test_install_dependencies_no_check(self):
-        """Test dependency installation without node_modules check."""
-        config = PGliteConfig(auto_install_deps=True, node_modules_check=False)
-        manager = PGliteManager(config)
-
-        with patch("subprocess.run") as mock_run:
-            manager._install_dependencies(Path("/tmp/test"))
-
-            mock_run.assert_not_called()
+            manager._install_dependencies(tmp_path)
+        assert (tmp_path / "node_modules").resolve() == modules
 
 
 class TestProcessLifecycle:
@@ -366,7 +251,7 @@ class TestProcessLifecycle:
         manager.process = Mock()  # Simulate running process
 
         with (
-            patch.object(manager, "_kill_existing_processes"),
+            patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
         ):
             manager.start()
@@ -381,10 +266,8 @@ class TestProcessLifecycle:
         mock_process.poll.return_value = None  # Process is running
 
         with (
-            patch.object(manager, "_kill_existing_processes"),
             patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
-            patch.object(manager, "_probe_listener"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
             patch("os.getcwd", return_value="/original/dir"),
             patch("os.chdir"),
@@ -394,12 +277,9 @@ class TestProcessLifecycle:
             ),
             patch("subprocess.Popen", return_value=mock_process),
             patch("pathlib.Path.exists", return_value=True),
-            patch("socket.socket") as mock_socket_class,
+            patch.object(manager, "_probe_listener"),
             patch("time.sleep"),
         ):
-            mock_socket = Mock()
-            mock_socket_class.return_value = mock_socket
-
             manager.start()
 
             assert manager.process is mock_process
@@ -413,7 +293,6 @@ class TestProcessLifecycle:
         mock_process.communicate.return_value = ("Error output", "")
 
         with (
-            patch.object(manager, "_kill_existing_processes"),
             patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
@@ -434,7 +313,6 @@ class TestProcessLifecycle:
         mock_process.poll.return_value = None  # Process running
 
         with (
-            patch.object(manager, "_kill_existing_processes"),
             patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
@@ -726,10 +604,8 @@ class TestEnvironmentVariables:
         mock_process.poll.return_value = None
 
         with (
-            patch.object(manager, "_kill_existing_processes"),
             patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
-            patch.object(manager, "_probe_listener"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
             patch("os.getcwd", return_value="/original/dir"),
             patch("os.chdir"),
@@ -737,7 +613,7 @@ class TestEnvironmentVariables:
             patch("py_pglite.utils.find_pglite_modules", return_value=None),
             patch("subprocess.Popen", return_value=mock_process) as mock_popen,
             patch("pathlib.Path.exists", return_value=True),
-            patch("socket.socket"),
+            patch.object(manager, "_probe_listener"),
             patch("time.sleep"),
         ):
             manager.start()
@@ -746,11 +622,3 @@ class TestEnvironmentVariables:
             call_args = mock_popen.call_args
             env = call_args[1]["env"]
             assert env["NODE_OPTIONS"] == "--max-old-space-size=4096"
-
-
-def mock_open_write():
-    """Helper to create a mock for file writing operations."""
-    mock = Mock()
-    mock.return_value.__enter__ = Mock()
-    mock.return_value.__exit__ = Mock()
-    return mock

@@ -63,7 +63,6 @@ def test_failed_start_preserves_listener_bound_after_precheck(tmp_path: Path) ->
                 "_assert_socket_available",
                 wraps=manager._assert_socket_available,
             ) as precheck,
-            patch.object(manager, "_kill_existing_processes"),
             patch.object(manager, "_install_dependencies"),
             patch("py_pglite.manager.find_pglite_modules", return_value=None),
             patch("py_pglite.manager.subprocess.Popen", side_effect=competing_bind),
@@ -151,7 +150,6 @@ def test_child_exit_before_probe_releases_only_its_published_socket(
 
     try:
         with (
-            patch.object(manager, "_kill_existing_processes"),
             patch.object(manager, "_install_dependencies"),
             patch("py_pglite.manager.find_pglite_modules", return_value=None),
             patch("py_pglite.manager.subprocess.Popen", side_effect=bind_then_exit),

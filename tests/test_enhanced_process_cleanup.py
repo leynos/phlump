@@ -30,7 +30,6 @@ class TestEnhancedProcessCleanup:
         mock_process.poll.return_value = None  # Process is running
 
         with (
-            patch.object(manager, "_kill_existing_processes"),
             patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
@@ -48,11 +47,11 @@ class TestEnhancedProcessCleanup:
         ):
             manager.start()
 
-            # Check that subprocess.Popen was called with preexec_fn
+            # A new session avoids running Python code after fork.
             mock_popen.assert_called_once()
             call_kwargs = mock_popen.call_args[1]
-            assert "preexec_fn" in call_kwargs
-            assert call_kwargs["preexec_fn"] is not None
+            assert call_kwargs["start_new_session"] is True
+            assert "preexec_fn" not in call_kwargs
 
     def test_start_without_setsid(self):
         """Test that process starts without process group when setsid not available."""
@@ -62,7 +61,6 @@ class TestEnhancedProcessCleanup:
         mock_process.poll.return_value = None  # Process is running
 
         with (
-            patch.object(manager, "_kill_existing_processes"),
             patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
@@ -80,10 +78,11 @@ class TestEnhancedProcessCleanup:
         ):
             manager.start()
 
-            # Check that subprocess.Popen was called with preexec_fn=None
+            # Platforms without setsid launch without a new session.
             mock_popen.assert_called_once()
             call_kwargs = mock_popen.call_args[1]
-            assert call_kwargs.get("preexec_fn") is None
+            assert call_kwargs["start_new_session"] is False
+            assert "preexec_fn" not in call_kwargs
 
 
 class TestEnhancedStopMethod:
@@ -95,11 +94,7 @@ class TestEnhancedStopMethod:
         """A recycled PID must never receive this manager's stop signal."""
         manager, child = owned_child
         child.poll.return_value = 17
-        with (
-            patch("os.getpgid") as getpgid,
-            patch("os.killpg") as killpg,
-            patch.object(manager, "_cleanup_socket") as cleanup_socket,
-        ):
+        with patch("os.getpgid") as getpgid, patch("os.killpg") as killpg:
             manager.stop()
 
         getpgid.assert_not_called()
@@ -107,7 +102,6 @@ class TestEnhancedStopMethod:
         child.terminate.assert_not_called()
         child.kill.assert_not_called()
         child.wait.assert_not_called()
-        cleanup_socket.assert_not_called()
         assert manager.process is None
 
     def test_restart_reaps_an_unexpected_exit(
