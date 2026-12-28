@@ -398,6 +398,7 @@ class PGliteManager:
 
         self._original_cwd = os.getcwd()
         os.chdir(self.work_dir)
+        ready = False
 
         try:
             # Install dependencies
@@ -443,10 +444,15 @@ class PGliteManager:
             wait_for_listener(
                 self.process, self.config, ProbeSchedule(probe=self._probe_listener)
             )
+            ready = True
             self.logger.info("PGlite server started successfully")
 
         finally:
             self._clear_readiness_signal()
+            # A failed __enter__ never reaches __exit__. Only the synchronous
+            # process layer has started, even for an async engine adapter.
+            if not ready:
+                PGliteManager.stop(self)
             # Restore working directory
             if self._original_cwd:
                 os.chdir(self._original_cwd)

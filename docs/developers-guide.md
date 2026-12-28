@@ -14,7 +14,12 @@ Keep polling separate from the manager so tests can supply a monotonic
 clock, delay and probe through `ProbeSchedule`. The generated child writes
 its PID and a per-start token after its listening event. Verify that signal
 before connecting so an unrelated listener cannot satisfy the probe.
-Reject an existing Unix socket before starting the child.
+Reject an existing Unix socket before starting the child. A failed start
+reaps its child and removes a socket only when a complete readiness marker
+proves its identity. A crash between bind and marker publication may leave
+an unverified socket. Leave it alone. Retry with a new manager, a fresh
+private work directory and a new socket path. Retire the original private
+directory only after verifying no process still owns it.
 
 `wait_for_listener` checks the child before and after the connection attempt.
 Limit the socket timeout to the remaining budget and reject late successes.

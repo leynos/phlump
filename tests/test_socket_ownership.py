@@ -137,8 +137,9 @@ def test_child_exit_before_probe_releases_only_its_published_socket(
             patch("py_pglite.manager.subprocess.Popen", side_effect=bind_then_exit),
         ):
             with pytest.raises(RuntimeError, match="died during startup"):
-                manager.start()
-        manager.stop()
+                with manager:
+                    pytest.fail("a dead child cannot be ready")
+        assert manager.process is None
         assert not path.exists()
         assert not list((tmp_path / "work").glob(".pglite-ready-*"))
     finally:
@@ -310,3 +311,37 @@ def test_generated_child_publishes_bound_socket_identity(
     finally:
         child.terminate()
         child.wait(timeout=5)
+
+
+def test_unpublished_bind_requires_a_fresh_private_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unproven path must survive failure and a retry on a fresh listener."""
+    modules = _write_node_stubs(tmp_path)
+    monkeypatch.setenv("NODE_PATH", str(modules))
+    monkeypatch.setattr(PGliteManager, "_install_dependencies", lambda *_: None)
+    path = tmp_path / "old.sock"
+    manager = PGliteManager(
+        PGliteConfig(
+            socket_path=str(path), work_dir=tmp_path / "old", auto_install_deps=False
+        )
+    )
+    # Simulate a child dying between bind and publication. No proof exists.
+    with patch.object(manager, "_ready_marker_script", return_value="process.exit(1);"):
+        with pytest.raises(RuntimeError, match="died during startup"):
+            manager.start()
+        assert manager.process is None
+        assert path.is_socket()
+        with pytest.raises(RuntimeError, match="socket already exists"):
+            manager.start()
+    path.unlink()
+    with _listener(path) as peer:
+        retry = PGliteConfig(
+            socket_path=str(tmp_path / "fresh.sock"),
+            work_dir=tmp_path / "fresh",
+            auto_install_deps=False,
+        )
+        with PGliteManager(retry) as live:
+            assert live.is_running()
+        _assert_accepts_connections(path)
+        assert peer.fileno() >= 0

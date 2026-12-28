@@ -241,10 +241,15 @@ class TestEnhancedStopMethod:
         ]
         manager.process = mock_process
 
-        with patch("psutil.process_iter") as process_iter:
+        # A fixture PID can coincide with a real process group leader.
+        with (
+            patch("os.getpgid", return_value=1233),
+            patch("os.killpg") as signal_group,
+            patch("psutil.process_iter") as process_iter,
+        ):
             manager.stop()
 
-            # Only the process this manager owns may be signalled.
+            signal_group.assert_not_called()
             mock_process.terminate.assert_called_once()
             mock_process.kill.assert_called_once()
             process_iter.assert_not_called()
