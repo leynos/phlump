@@ -1,0 +1,2 @@
+{"mode": "bun-bun", "transport": "tcp", "count": 31, "runtime": "bun", "cache_key": "54b89b1780da35e42c3616ff5c3e676d452bb39edc40ff25062f130773a98ca1", "connected": 31, "queried": 31, "errors": []}
+{"mode": "bun-bun", "transport": "tcp", "count": 32, "runtime": "bun", "cache_key": "54b89b1780da35e42c3616ff5c3e676d452bb39edc40ff25062f130773a98ca1", "connected": 31, "queried": 31, "errors": ["ConnectionDoesNotExistError: connection was closed in the middle of operation"]}

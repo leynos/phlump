@@ -1,0 +1,20 @@
+#!/bin/sh
+# Test adapter for the exact npm invocation used by the shared provisioner.
+set -eu
+expected_bun=1.4.3
+expected_revision=1.4.3+c6da4a4d3
+bun_binary=$(command -v bun)
+actual_bun=$("$bun_binary" --version)
+actual_revision=$("$bun_binary" --revision)
+if [ "$actual_bun" != "$expected_bun" ] || [ "$actual_revision" != "$expected_revision" ]; then
+  printf 'Bun %s (%s) is required, found %s (%s)\n' "$expected_bun" "$expected_revision" "$actual_bun" "$actual_revision" >&2
+  exit 65
+fi
+case "$*" in
+  --version) printf 'bun-%s-%s\n' "$actual_bun" "$(sha256sum "$(dirname "$0")/bun.lock" | cut -d' ' -f1)" ;;
+  'ci --ignore-scripts --no-audit --no-fund')
+    cp "$(dirname "$0")/bun.lock" .
+    exec "$bun_binary" install --frozen-lockfile --ignore-scripts --backend=copyfile --cache-dir="$BUN_INSTALL_CACHE_DIR"
+    ;;
+  *) exit 64 ;;
+esac
