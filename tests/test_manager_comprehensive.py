@@ -45,21 +45,9 @@ class TestPGliteManagerInitialization:
         """Test logger configuration during initialization."""
         config = PGliteConfig(log_level="DEBUG")
 
-        with (
-            patch("logging.getLogger") as mock_get_logger,
-            patch("logging.StreamHandler") as mock_handler_class,
-        ):
-            mock_logger = Mock()
-            mock_logger.handlers = []  # No existing handlers
-            mock_handler = Mock()
-            mock_get_logger.return_value = mock_logger
-            mock_handler_class.return_value = mock_handler
-
-            manager = PGliteManager(config)  # noqa: F841
-
-            mock_get_logger.assert_called_once_with("py_pglite.manager")
-            mock_handler_class.assert_called_once()
-            mock_logger.addHandler.assert_called_once_with(mock_handler)
+        manager = PGliteManager(config)
+        assert manager.logger.level == config.log_level_int
+        assert manager.logger.hasHandlers()
 
 
 class TestPGliteManagerContextManager:
@@ -192,11 +180,17 @@ class TestWorkingDirectorySetup:
     def test_existing_files_not_overwritten(self):
         """Test that existing package.json and JS files are not overwritten."""
         manager = PGliteManager()
+        script = manager._listener_script()
+        read_text = Path.read_text
+
+        def existing_script(path):
+            return script if path.name == "pglite_manager.js" else read_text(path)
 
         with (
             patch("tempfile.mkdtemp", return_value="/tmp/test"),
             patch("pathlib.Path.mkdir"),
             patch("pathlib.Path.exists", return_value=True),
+            patch("pathlib.Path.read_text", existing_script),
         ):  # Files exist
             with patch("builtins.open") as mock_open:
                 manager._setup_work_dir()
@@ -388,7 +382,9 @@ class TestProcessLifecycle:
 
         with (
             patch.object(manager, "_kill_existing_processes"),
+            patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
+            patch.object(manager, "_probe_listener"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
             patch("os.getcwd", return_value="/original/dir"),
             patch("os.chdir"),
@@ -418,6 +414,7 @@ class TestProcessLifecycle:
 
         with (
             patch.object(manager, "_kill_existing_processes"),
+            patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
             patch("os.getcwd", return_value="/original/dir"),
@@ -438,6 +435,7 @@ class TestProcessLifecycle:
 
         with (
             patch.object(manager, "_kill_existing_processes"),
+            patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
             patch("os.getcwd", return_value="/original/dir"),
@@ -464,13 +462,13 @@ class TestProcessLifecycle:
         manager = PGliteManager()
 
         mock_process = Mock()
+        mock_process.poll.return_value = None
         mock_process.pid = 1234
         mock_process.wait.return_value = None  # Graceful shutdown
         manager.process = mock_process
 
         with (
             patch.object(manager, "_cleanup_socket"),
-            patch.object(manager, "_kill_all_pglite_processes"),
             patch(
                 "os.killpg", side_effect=OSError("No process group")
             ),  # Force fallback
@@ -487,13 +485,13 @@ class TestProcessLifecycle:
         manager = PGliteManager()
 
         mock_process = Mock()
+        mock_process.poll.return_value = None
         mock_process.pid = 1234
         mock_process.wait.side_effect = [subprocess.TimeoutExpired("cmd", 5), None]
         manager.process = mock_process
 
         with (
             patch.object(manager, "_cleanup_socket"),
-            patch.object(manager, "_kill_all_pglite_processes"),
             patch(
                 "os.killpg", side_effect=OSError("No process group")
             ),  # Force fallback
@@ -510,13 +508,13 @@ class TestProcessLifecycle:
         manager = PGliteManager()
 
         mock_process = Mock()
+        mock_process.poll.return_value = None
         mock_process.pid = 1234
         mock_process.terminate.side_effect = Exception("Process error")
         manager.process = mock_process
 
         with (
             patch.object(manager, "_cleanup_socket"),
-            patch.object(manager, "_kill_all_pglite_processes"),
             patch(
                 "os.killpg", side_effect=OSError("No process group")
             ),  # Force fallback
@@ -525,7 +523,7 @@ class TestProcessLifecycle:
             # Should not raise exception
             manager.stop()
 
-            assert manager.process is None
+            assert manager.process is mock_process
 
 
 class TestConnectionAndStatus:
@@ -702,10 +700,12 @@ class TestRestartFunctionality:
     def test_restart_currently_running(self):
         """Test restart when currently running."""
         manager = PGliteManager()
+        manager.process = Mock(pid=1234)
 
         with (
-            patch.object(manager, "is_running", return_value=True),
-            patch.object(manager, "stop") as mock_stop,
+            patch.object(
+                manager, "stop", side_effect=lambda: setattr(manager, "process", None)
+            ) as mock_stop,
             patch.object(manager, "start") as mock_start,
         ):
             manager.restart()
@@ -727,7 +727,9 @@ class TestEnvironmentVariables:
 
         with (
             patch.object(manager, "_kill_existing_processes"),
+            patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
+            patch.object(manager, "_probe_listener"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
             patch("os.getcwd", return_value="/original/dir"),
             patch("os.chdir"),

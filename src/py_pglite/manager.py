@@ -1,23 +1,52 @@
-"""Core PGlite process management."""
+"""Own a PGlite child process and its private generated socket bridge.
+
+``PGliteManager`` prepares the bridge and its dependencies, starts and stops
+only its child, and supplies framework-specific connection settings. Startup
+delegates bounded TCP and Unix polling to ``readiness.wait_for_listener``.
+The generated JavaScript loads the packaged ``cycles.cjs`` protocol adapter,
+configures extensions from ``extensions``, and reports its listening event
+with a per-start token. ``utils`` locates Node dependencies and checks legacy
+connections; the SQLAlchemy manager subclasses this lifecycle. A failed
+readiness deadline terminates the child and escalates to kill after five
+seconds. Readiness diagnostics use the configured log level.
+"""
 
 import json
 import logging
 import os
+import secrets
 import subprocess  # nosec B404 - subprocess needed for npm/node process management
 import sys
 import tempfile
 import time
 
+from importlib.resources import files
 from pathlib import Path
 from textwrap import dedent
+from typing import TYPE_CHECKING
 from typing import Any
 
 import psutil
 
 from py_pglite import __version__
 from py_pglite.config import PGliteConfig
+from py_pglite.diagnostics import drain_output
 from py_pglite.extensions import SUPPORTED_EXTENSIONS
+from py_pglite.ownership import InvalidReadinessError
+from py_pglite.ownership import read_identity
+from py_pglite.readiness import ProbeSchedule
+from py_pglite.readiness import connect_listener
+from py_pglite.readiness import wait_for_listener
 from py_pglite.utils import find_pglite_modules
+
+
+if TYPE_CHECKING:
+    from threading import Thread
+
+
+# Allow adjacent asyncpg connection batches to overlap while the socket server
+# observes disconnects; PGlite still serializes their database operations.
+_MAX_CLIENT_CONNECTIONS = 32
 
 
 class PGliteManager:
@@ -38,14 +67,17 @@ class PGliteManager:
         self.work_dir: Path | None = None
         self._original_cwd: str | None = None
         self._shared_engine: Any | None = None
+        self._reader: Thread | None = None
+        self._readiness_path: Path | None = None
+        self._readiness_token: str | None = None
+        self._owned_socket_identity: tuple[int, int] | None = None
 
-        # Set up logging
-        self.logger = logging.getLogger(__name__)
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setLevel(self.config.log_level_int)
-        if not self.logger.handlers:
-            self.logger.addHandler(handler)
-        self.logger.setLevel(self.config.log_level_int)
+        # Keep each server's diagnostics independent of other managers and
+        # handlers installed by the embedding application.
+        self.logger = logging.Logger(f"{__name__}.server", self.config.log_level_int)
+        self.logger.parent = logging.getLogger(__name__)
+        if not self.logger.hasHandlers():
+            self.logger.addHandler(logging.StreamHandler(sys.stdout))
 
     def __enter__(self) -> "PGliteManager":
         """Context manager entry."""
@@ -73,8 +105,9 @@ class PGliteManager:
                 "description": "PGlite test environment for py-pglite",
                 "scripts": {"start": "node pglite_manager.js"},
                 "dependencies": {
-                    "@electric-sql/pglite": "^0.3.0",
-                    "@electric-sql/pglite-socket": "^0.0.8",
+                    "@electric-sql/pglite": "0.5.17",
+                    "@electric-sql/pglite-pgvector": "0.0.18",
+                    "@electric-sql/pglite-socket": "0.2.20",
                 },
             }
             with open(package_json, "w") as f:
@@ -82,61 +115,48 @@ class PGliteManager:
 
         # Create pglite_manager.js if it doesn't exist
         manager_js = work_dir / "pglite_manager.js"
-        if not manager_js.exists():
-            # Generate JavaScript for extensions
-            ext_requires = []
-            ext_configs = []
-            if self.config.extensions:
-                for ext_name in self.config.extensions:
-                    ext_info = SUPPORTED_EXTENSIONS[ext_name]
-                    ext_requires.append(
-                        f"const {{ {ext_info['name']} }} = require('{ext_info['module']}');"
-                    )
-                    ext_configs.append(f"    {ext_name}: {ext_info['name']}")
-
-            ext_requires_str = "\n".join(ext_requires)
-            ext_configs_str = ",\n".join(ext_configs)
-            extensions_obj_str = f"{{\n{ext_configs_str}\n}}" if ext_configs else "{}"
-
-            # Generate JavaScript content based on socket mode
-            if self.config.use_tcp:
-                js_content = self._generate_tcp_js_content(
-                    ext_requires_str, extensions_obj_str
-                )
-            else:
-                js_content = self._generate_unix_js_content(
-                    ext_requires_str, extensions_obj_str
-                )
+        script = self._listener_script()
+        if manager_js.exists():
+            if manager_js.read_text() != script:
+                raise RuntimeError(f"Incompatible PGlite manager script: {manager_js}")
+        else:
             with open(manager_js, "w") as f:
-                f.write(js_content)
+                f.write(script)
 
         return work_dir
 
-    def _generate_unix_js_content(
-        self, ext_requires_str: str, extensions_obj_str: str
-    ) -> str:
-        """Generate JavaScript content for Unix socket mode (original logic)."""
+    def _listener_script(self) -> str:
+        """Configure both transports with the same bridge and shutdown policy."""
+        ext_requires = []
+        ext_configs = []
+        if self.config.extensions:
+            for ext_name in self.config.extensions:
+                ext_info = SUPPORTED_EXTENSIONS[ext_name]
+                ext_requires.append(
+                    f"const {{ {ext_info['name']} }} = require('{ext_info['module']}');"
+                )
+                ext_configs.append(f"    {ext_name}: {ext_info['name']}")
+
+        ext_requires_str = "\n".join(ext_requires)
+        ext_configs_str = ",\n".join(ext_configs)
+        extensions_obj_str = f"{{\n{ext_configs_str}\n}}" if ext_configs else "{}"
+        address = (
+            {"host": self.config.tcp_host, "port": self.config.tcp_port}
+            if self.config.use_tcp
+            else {"path": str(self.config.socket_path)}
+        )
+        marker_script = self._ready_marker_script().replace(
+            "\n", "\n                        "
+        )
         return dedent(f"""
             const {{ PGlite }} = require('@electric-sql/pglite');
             const {{ PGLiteSocketServer }} = require('@electric-sql/pglite-socket');
-            const fs = require('fs');
-            const path = require('path');
-            const {{ unlink }} = require('fs/promises');
-            const {{ existsSync }} = require('fs');
+            const {{ linkSync, statSync, unlinkSync, writeFileSync }} = require('node:fs');
             {ext_requires_str}
 
-            const SOCKET_PATH = '{self.config.socket_path}';
+            {files("py_pglite").joinpath("cycles.cjs").read_text()}
 
-            async function cleanup() {{
-                if (existsSync(SOCKET_PATH)) {{
-                    try {{
-                        await unlink(SOCKET_PATH);
-                        console.log(`Removed old socket at ${{SOCKET_PATH}}`);
-                    }} catch (err) {{
-                        // Ignore errors during cleanup
-                    }}
-                }}
-            }}
+            const address = {json.dumps(address)};
 
             async function startServer() {{
                 try {{
@@ -145,47 +165,32 @@ class PGliteManager:
                         extensions: {extensions_obj_str}
                     }});
 
-                    // Clean up any existing socket
-                    await cleanup();
-
                     // Create and start a socket server
                     const server = new PGLiteSocketServer({{
+                        maxConnections: {_MAX_CLIENT_CONNECTIONS},
                         db,
-                        path: SOCKET_PATH,
+                        ...address,
+                    }});
+                    protectQueryCycles(server, db);
+                    server.addEventListener('listening', () => {{
+                        {marker_script}
                     }});
                     await server.start();
-                    console.log(`Server started on socket ${{SOCKET_PATH}}`);
+                    console.log('Server started', address);
 
-                    // Handle graceful shutdown
-                    process.on('SIGINT', async () => {{
-                        console.log('Received SIGINT, shutting down gracefully...');
+                    async function shutdown() {{
                         try {{
                             await server.stop();
                             await db.close();
-                            console.log('Server stopped and database closed');
+                            require('node:fs').writeSync(2, 'PHLUMP stopped\\n');
                         }} catch (err) {{
-                            console.error('Error during shutdown:', err);
+                            require('node:fs').writeSync(2, 'PHLUMP shutdown-failed\\n');
+                            process.exit(1);
                         }}
                         process.exit(0);
-                    }});
-
-                    process.on('SIGTERM', async () => {{
-                        console.log('Received SIGTERM, shutting down gracefully...');
-                        try {{
-                            await server.stop();
-                            await db.close();
-                            console.log('Server stopped and database closed');
-                        }} catch (err) {{
-                            console.error('Error during shutdown:', err);
-                        }}
-                        process.exit(0);
-                    }});
-
-                    // Keep the process alive
-                    process.on('exit', () => {{
-                        console.log('Process exiting...');
-                    }});
-
+                    }}
+                    process.once('SIGINT', shutdown);
+                    process.once('SIGTERM', shutdown);
                 }} catch (err) {{
                     console.error('Failed to start PGlite server:', err);
                     process.exit(1);
@@ -195,70 +200,28 @@ class PGliteManager:
             startServer();
         """).strip()
 
-    def _generate_tcp_js_content(
-        self, ext_requires_str: str, extensions_obj_str: str
-    ) -> str:
-        """Generate JavaScript content for TCP socket mode."""
-        return dedent(f"""
-            const {{ PGlite }} = require('@electric-sql/pglite');
-            const {{ PGLiteSocketServer }} = require('@electric-sql/pglite-socket');
-            const fs = require('fs');
-            const path = require('path');
-            {ext_requires_str}
-
-            async function startServer() {{
-                try {{
-                    // Create a PGlite instance with extensions
-                    const db = new PGlite({{
-                        extensions: {extensions_obj_str}
-                    }});
-
-                    // Create and start a TCP server
-                    const server = new PGLiteSocketServer({{
-                        db,
-                        host: '{self.config.tcp_host}',
-                        port: {self.config.tcp_port}
-                    }});
-                    await server.start();
-                    console.log(`Server started on TCP {self.config.tcp_host}:{self.config.tcp_port}`);
-
-                    // Handle graceful shutdown
-                    process.on('SIGINT', async () => {{
-                        console.log('Received SIGINT, shutting down gracefully...');
-                        try {{
-                            await server.stop();
-                            await db.close();
-                            console.log('Server stopped and database closed');
-                        }} catch (err) {{
-                            console.error('Error during shutdown:', err);
-                        }}
-                        process.exit(0);
-                    }});
-
-                    process.on('SIGTERM', async () => {{
-                        console.log('Received SIGTERM, shutting down gracefully...');
-                        try {{
-                            await server.stop();
-                            await db.close();
-                            console.log('Server stopped and database closed');
-                        }} catch (err) {{
-                            console.error('Error during shutdown:', err);
-                        }}
-                        process.exit(0);
-                    }});
-
-                    // Keep the process alive
-                    process.on('exit', () => {{
-                        console.log('Process exiting...');
-                    }});
-
-                }} catch (err) {{
-                    console.error('Failed to start PGlite server:', err);
-                    process.exit(1);
-                }}
-            }}
-
-            startServer();
+    @staticmethod
+    def _ready_marker_script() -> str:
+        """Publish complete child and socket identity before readiness polling."""
+        return dedent("""
+            const marker = process.env.PY_PGLITE_READY_FILE;
+            const token = process.env.PY_PGLITE_READY_TOKEN;
+            if (!marker || !token) throw new Error('Missing readiness signal');
+            let socket = null;
+            if (address.path) {
+                const bound = statSync(address.path, { bigint: true });
+                if (!bound.isSocket()) throw new Error('Bound path is not a socket');
+                socket = { dev: String(bound.dev), ino: String(bound.ino) };
+            }
+            const pending = `${marker}.pending`;
+            writeFileSync(pending, JSON.stringify({ pid: process.pid, token, socket }),
+                          { flag: 'wx', mode: 0o600 });
+            try {
+                // Linking a complete file publishes proof without replacing a peer marker.
+                linkSync(pending, marker);
+            } finally {
+                unlinkSync(pending);
+            }
         """).strip()
 
     def _cleanup_socket(self) -> None:
@@ -274,6 +237,13 @@ class PGliteManager:
                 self.logger.info(f"Cleaned up socket at {socket_path}")
             except Exception as e:
                 self.logger.warning(f"Failed to clean up socket: {e}")
+
+    def _assert_socket_available(self) -> None:
+        """Protect another server's socket from replacement during startup."""
+        if not self.config.use_tcp and Path(self.config.socket_path).exists():
+            raise RuntimeError(
+                f"PGlite socket already exists: {self.config.socket_path}"
+            )
 
     def _kill_existing_processes(self) -> None:
         """Kill any existing PGlite processes that might conflict with this socket."""
@@ -308,31 +278,6 @@ class PGliteManager:
         except Exception as e:
             self.logger.warning(f"Error killing existing PGlite processes: {e}")
 
-    def _kill_all_pglite_processes(self) -> None:
-        """Kill all PGlite processes globally (more aggressive cleanup for termination)."""
-        try:
-            killed_processes = []
-            for proc in psutil.process_iter(["pid", "name", "cmdline"]):
-                if proc.info["cmdline"] and any(
-                    "pglite_manager.js" in cmd for cmd in proc.info["cmdline"]
-                ):
-                    try:
-                        pid = proc.info["pid"]
-                        self.logger.info(f"Killing PGlite process globally: {pid}")
-                        proc.kill()
-                        proc.wait(timeout=5)
-                        killed_processes.append(pid)
-                    except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        # Process already gone or can't access it
-                        continue
-
-            if killed_processes:
-                self.logger.info(
-                    f"Killed {len(killed_processes)} PGlite processes: {killed_processes}"
-                )
-        except Exception as e:
-            self.logger.warning(f"Error killing all PGlite processes: {e}")
-
     def _install_dependencies(self, work_dir: Path) -> None:
         """Install npm dependencies if needed."""
         if not self.config.auto_install_deps:
@@ -352,6 +297,63 @@ class PGliteManager:
             )
             self.logger.info(f"npm install completed: {result.stdout}")
 
+    @staticmethod
+    def _new_readiness_token() -> str:
+        """Give each spawn its own proof even when a PID is reused."""
+        return secrets.token_hex(16)
+
+    def _clear_readiness_signal(self) -> None:
+        """Discard proof only after successful startup or confirmed exit."""
+        marker, self._readiness_path = self._readiness_path, None
+        self._readiness_token = None
+        if marker is not None:
+            for path in (marker, Path(f"{marker}.pending")):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as error:
+                    self.logger.warning("Cannot remove readiness marker: %s", error)
+
+    def _readiness_signal(self) -> tuple[Path, int, str]:
+        """Identify the marker written by this process after its bind."""
+        child = self.process
+        if child is None:
+            raise InvalidReadinessError("No child readiness signal")
+        marker = self._readiness_path
+        if marker is None:
+            raise InvalidReadinessError("No child readiness signal")
+        token = self._readiness_token
+        if token is None:
+            raise InvalidReadinessError("No child readiness signal")
+        return marker, child.pid, token
+
+    def _readiness_marker(self) -> tuple[int, int] | None:
+        """Read the child proof without taking ownership during a retry."""
+        return read_identity(*self._readiness_signal(), use_tcp=self.config.use_tcp)
+
+    def _probe_listener(
+        self, config: PGliteConfig, remaining: float
+    ) -> tuple[int, int] | None:
+        """Verify the endpoint and return its proof only after connecting."""
+        identity = self._readiness_marker()
+        if not config.use_tcp:
+            try:
+                entry = Path(config.socket_path).stat()
+            except FileNotFoundError as exc:
+                raise InvalidReadinessError("Child socket is missing") from exc
+            if (entry.st_dev, entry.st_ino) != identity:
+                raise InvalidReadinessError("Child socket changed after bind")
+        connect_listener(config, remaining)
+        return identity
+
+    def _record_socket(self, identity: tuple[int, int] | None) -> None:
+        """Retain only the identity published by this child generation."""
+        if self._owned_socket_identity is None:
+            self._owned_socket_identity = identity
+        elif identity != self._owned_socket_identity:
+            self.logger.warning(
+                "Published socket identity mismatch at %s", self.config.socket_path
+            )
+
     def start(self) -> None:
         """Start the PGlite server."""
         if self.process is not None:
@@ -361,12 +363,15 @@ class PGliteManager:
         # Setup work directory first so it's available for cleanup logic
         self.work_dir = self._setup_work_dir()
 
+        # An existing Unix socket may belong to another live process.
+        self._assert_socket_available()
+
         # Setup
         self._kill_existing_processes()
-        self._cleanup_socket()
 
         self._original_cwd = os.getcwd()
         os.chdir(self.work_dir)
+        ready = False
 
         try:
             # Install dependencies
@@ -386,6 +391,13 @@ class PGliteManager:
                 env["NODE_PATH"] = str(node_modules_path)
                 self.logger.info(f"Setting NODE_PATH to: {node_modules_path}")
 
+            self._readiness_token = self._new_readiness_token()
+            self._readiness_path = (
+                self.work_dir / f".pglite-ready-{self._readiness_token}"
+            )
+            env["PY_PGLITE_READY_FILE"] = str(self._readiness_path)
+            env["PY_PGLITE_READY_TOKEN"] = self._readiness_token
+
             # Start PGlite process with limited output buffering
             self.logger.info("Starting PGlite server...")
             # nosec B603,B607 - node with fixed script, safe for testing library
@@ -402,160 +414,124 @@ class PGliteManager:
                 else None,  # Create new process group on Unix
             )
 
-            # Wait for startup with robust monitoring
-            start_time = time.time()
-            ready_logged = False
-
-            while time.time() - start_time < self.config.timeout:
-                # Check if process died
-                if self.process.poll() is not None:
-                    # Get output with timeout to prevent hanging
-                    try:
-                        stdout, _ = self.process.communicate(timeout=2)
-                        output = (
-                            stdout[:1000] if stdout else "No output"
-                        )  # Limit output
-                    except subprocess.TimeoutExpired:
-                        output = "Process output timeout"
-
-                    raise RuntimeError(
-                        f"PGlite process died during startup. Output: {output}"
-                    )
-
-                # Check readiness based on socket mode
-                if self.config.use_tcp:
-                    # TCP readiness check
-                    if not ready_logged:
-                        self.logger.info(
-                            f"Waiting for TCP server on {self.config.tcp_host}:{self.config.tcp_port}..."
-                        )
-                        ready_logged = True
-
-                    try:
-                        import socket
-
-                        test_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                        test_socket.settimeout(1)
-                        test_socket.connect(
-                            (self.config.tcp_host, self.config.tcp_port)
-                        )
-                        test_socket.close()
-                        self.logger.info(
-                            f"PGlite TCP server started successfully on {self.config.tcp_host}:{self.config.tcp_port}"
-                        )
-                        break
-                    except (ImportError, OSError):
-                        # TCP port not ready yet, continue waiting
-                        pass
-                else:
-                    # Unix socket readiness check
-                    socket_path = Path(self.config.socket_path)
-                    if socket_path.exists() and not ready_logged:
-                        self.logger.info(
-                            "PGlite socket created, server should be ready..."
-                        )
-                        ready_logged = True
-
-                        # Test basic connectivity to ensure it's really ready
-                        try:
-                            import socket
-
-                            test_socket = socket.socket(
-                                socket.AF_UNIX, socket.SOCK_STREAM
-                            )
-                            test_socket.settimeout(1)
-                            test_socket.connect(str(socket_path))
-                            test_socket.close()
-                            self.logger.info("PGlite server started successfully")
-                            break
-                        except (ImportError, OSError):
-                            # Socket exists but not ready yet, continue waiting
-                            pass
-
-                time.sleep(0.5)  # Check more frequently for better responsiveness
-            else:
-                # Timeout - cleanup and raise error
-                if self.process and self.process.poll() is None:
-                    self.logger.warning("PGlite server startup timeout, terminating...")
-                    self.process.terminate()
-                    try:
-                        self.process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        self.logger.warning("Force killing PGlite process...")
-                        self.process.kill()
-                        self.process.wait()
-
-                raise RuntimeError(
-                    f"PGlite server failed to start within {self.config.timeout} seconds"
-                )
+            identity = wait_for_listener(
+                self.process,
+                self.config,
+                ProbeSchedule(probe=self._probe_listener, logger=self.logger),
+            )
+            self._record_socket(identity)
+            self._reader = drain_output(self.process.stdout, self.logger)
+            ready = True
+            self.logger.info("PGlite server started successfully")
 
         finally:
-            # Restore working directory
-            if self._original_cwd:
-                os.chdir(self._original_cwd)
+            try:
+                # A failed __enter__ never reaches __exit__. Only the synchronous
+                # process layer has started, even for an async engine adapter.
+                if ready:
+                    self._clear_readiness_signal()
+                else:
+                    PGliteManager.stop(self)
+            finally:
+                if self._original_cwd:
+                    os.chdir(self._original_cwd)
 
     def stop(self) -> None:
-        """Stop the PGlite server."""
+        """Log unconfirmed shutdown and retain process and proof for retry."""
         if self.process is None:
+            self._clear_readiness_signal()
             return
 
         try:
-            # Send SIGTERM first for graceful shutdown
-            self.logger.debug("Sending SIGTERM to PGlite process...")
+            # poll() reaps a finished child. Its PID can then belong to a
+            # different process, so never signal that numeric PID again.
+            if self.process.poll() is None:
+                self._signal_child(self.process, 15)
+                self._reap_child(self.process)
+        except Exception as error:
+            # An unconfirmed shutdown still owns its endpoint. Keep the handle
+            # so a later stop can retry without hiding a startup exception.
+            self.logger.error("Cannot confirm PGlite shutdown: %s", error)
+            return
 
-            # Try to terminate the entire process group if it exists
-            if hasattr(os, "killpg") and hasattr(self.process, "pid"):
-                try:
-                    # Try to kill the process group first (includes child processes)
-                    os.killpg(os.getpgid(self.process.pid), 15)  # SIGTERM
-                    self.logger.debug("Sent SIGTERM to process group")
-                except (OSError, ProcessLookupError):
-                    # Fall back to single process termination
-                    self.process.terminate()
-            else:
-                self.process.terminate()
+        # A failed start may publish its marker after the last probe.
+        if self._reader is not None:
+            self._reader.join(timeout=1)
+            self._reader = None
+        self._capture_final_identity()
+        self._clear_readiness_signal()
+        self.process = None
+        self._release_socket()
 
-            # Wait for graceful shutdown with timeout
+    def _capture_final_identity(self) -> None:
+        """Only a reaped child's final publication can no longer change."""
+        if self._readiness_path is not None:
             try:
-                self.process.wait(timeout=5)
-                self.logger.info("PGlite server stopped gracefully")
-            except subprocess.TimeoutExpired:
-                # Force kill if graceful shutdown fails
-                self.logger.warning(
-                    "PGlite process didn't stop gracefully, force killing..."
-                )
+                self._record_socket(self._readiness_marker())
+            except (OSError, InvalidReadinessError) as error:
+                self.logger.warning("No verified child socket at shutdown: %s", error)
 
-                # Try to kill the entire process group first
-                if hasattr(os, "killpg") and hasattr(self.process, "pid"):
-                    try:
-                        os.killpg(os.getpgid(self.process.pid), 9)  # SIGKILL
-                        self.logger.debug("Sent SIGKILL to process group")
-                    except (OSError, ProcessLookupError):
-                        # Fall back to single process kill
-                        self.process.kill()
-                else:
-                    self.process.kill()
+    @staticmethod
+    def _signal_child(child: subprocess.Popen[str], number: int) -> None:
+        """Signal the private process group only when the child leads it."""
+        if hasattr(os, "killpg") and hasattr(child, "pid"):
+            try:
+                if os.getpgid(child.pid) == child.pid:
+                    os.killpg(child.pid, number)
+                    return
+            except OSError:
+                pass
+        if number == 15:
+            child.terminate()
+        else:
+            child.kill()
 
-                try:
-                    self.process.wait(timeout=2)
-                    self.logger.info("PGlite server stopped forcefully")
-                except subprocess.TimeoutExpired:
-                    self.logger.error("Failed to kill PGlite process!")
-                    # Use global cleanup as last resort when normal termination fails
-                    self._kill_all_pglite_processes()
+    def _reap_child(self, child: subprocess.Popen[str]) -> None:
+        """Bound both graceful shutdown and kill escalation."""
+        try:
+            status = child.wait(timeout=5)
+            self.logger.info("PGlite child exited status=%s", status)
+        except subprocess.TimeoutExpired:
+            self.logger.warning(
+                "PGlite process didn't stop gracefully, force killing..."
+            )
+            self._signal_child(child, 9)
+            child.wait(timeout=2)
+            self.logger.info("PGlite server stopped forcefully")
 
-        except Exception as e:
-            self.logger.warning(f"Error stopping PGlite: {e}")
-        finally:
-            self.process = None
-            # Additional cleanup: kill any remaining pglite processes
-            # Note: Global cleanup is only used in error conditions, not normal stop
-            if self.config.cleanup_on_exit:
-                self._cleanup_socket()
+    def _release_socket(self) -> None:
+        """Remove only the socket inode observed for this child generation."""
+        identity, self._owned_socket_identity = self._owned_socket_identity, None
+        if not self.config.cleanup_on_exit or self.config.use_tcp:
+            return
+        if identity is None:
+            self.logger.info(
+                "Preserving %s without recorded identity", self.config.socket_path
+            )
+            return
+        try:
+            entry = Path(self.config.socket_path).stat()
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            self.logger.warning("Cannot verify socket ownership: %s", error)
+            return
+        if (entry.st_dev, entry.st_ino) == identity:
+            self._cleanup_socket()
+        else:
+            self.logger.warning(
+                "Preserving %s after identity mismatch", self.config.socket_path
+            )
 
     def is_running(self) -> bool:
         """Check if PGlite process is running."""
         return self.process is not None and self.process.poll() is None
+
+    def _running_config(self) -> PGliteConfig:
+        """Never provide connection details for an inactive generation."""
+        if not self.is_running():
+            raise RuntimeError("PGlite server is not running. Call start() first.")
+        return self.config
 
     def get_connection_string(self) -> str:
         """Get the database connection string for framework-agnostic usage.
@@ -566,10 +542,7 @@ class PGliteManager:
         Raises:
             RuntimeError: If PGlite server is not running
         """
-        if not self.is_running():
-            raise RuntimeError("PGlite server is not running. Call start() first.")
-
-        return self.config.get_connection_string()
+        return self._running_config().get_connection_string()
 
     def get_dsn(self) -> str:
         """Get the database DSN string for framework-agnostic usage.
@@ -577,10 +550,7 @@ class PGliteManager:
         Returns:
             PostgreSQL DSN string
         """
-        if not self.is_running():
-            raise RuntimeError("PGlite server is not running. Call start() first.")
-
-        return self.config.get_dsn()
+        return self._running_config().get_dsn()
 
     def wait_for_ready_basic(self, max_retries: int = 15, delay: float = 1.0) -> bool:
         """Wait for database to be ready using framework-agnostic connection test.
@@ -635,8 +605,10 @@ class PGliteManager:
 
         Stops the current server if running and starts a new one.
         """
-        if self.is_running():
+        if self.process is not None:
             self.stop()
+            if self.process is not None:
+                raise RuntimeError("Cannot restart before confirming shutdown")
         self.start()
 
     def get_psycopg_uri(self) -> str:
@@ -648,10 +620,7 @@ class PGliteManager:
         Raises:
             RuntimeError: If PGlite server is not running
         """
-        if not self.is_running():
-            raise RuntimeError("PGlite server is not running. Call start() first.")
-
-        return self.config.get_psycopg_uri()
+        return self._running_config().get_psycopg_uri()
 
     def get_asyncpg_uri(self) -> str:
         """Get the database URI for asyncpg usage.
@@ -662,7 +631,4 @@ class PGliteManager:
         Raises:
             RuntimeError: If PGlite server is not running
         """
-        if not self.is_running():
-            raise RuntimeError("PGlite server is not running. Call start() first.")
-
-        return self.config.get_asyncpg_uri()
+        return self._running_config().get_asyncpg_uri()

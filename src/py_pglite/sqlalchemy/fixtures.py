@@ -5,6 +5,7 @@ import time
 
 from collections.abc import AsyncGenerator
 from collections.abc import Generator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -66,7 +67,9 @@ async def pglite_async_sqlalchemy_manager(
     pglite_config: PGliteConfig,
 ) -> AsyncGenerator[SQLAlchemyAsyncPGliteManager, None, None]:
     """Pytest fixture providing an async SQLAlchemy-enabled PGlite manager."""
-    manager = SQLAlchemyAsyncPGliteManager(pglite_config)
+    # Sync and async session fixtures may coexist; each owns its socket.
+    async_config = replace(pglite_config, socket_path=PGliteConfig().socket_path)
+    manager = SQLAlchemyAsyncPGliteManager(async_config)
     manager.start()
 
     is_ready = await manager.wait_for_ready()

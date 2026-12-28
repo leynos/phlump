@@ -184,46 +184,21 @@ class SQLAlchemyAsyncPGliteManager(PGliteManager):
                     raise
         return False
 
+    async def restart(self) -> None:
+        """Dispose this loop's shared engine before starting a new generation."""
+        await self.stop()
+        if self.process is not None:
+            raise RuntimeError("Cannot restart before confirming shutdown")
+        self.start()
+
     async def stop(self) -> None:
-        """Stop the PGlite server with proper SQLAlchemy cleanup."""
-        if self.process is None:
-            return
-
+        """Close the engine while the listener can still serve its clients."""
         try:
-            # Send SIGTERM first for graceful shutdown
-            self.logger.debug("Sending SIGTERM to PGlite process...")
-            self.process.terminate()
-
-            # Wait for graceful shutdown with timeout
-            try:
-                self.process.wait(timeout=5)
-                self.logger.info("PGlite server stopped gracefully")
-            except Exception:
-                # Force kill if graceful shutdown fails
-                self.logger.warning(
-                    "PGlite process didn't stop gracefully, force killing..."
-                )
-                self.process.kill()
-                try:
-                    self.process.wait(timeout=2)
-                    self.logger.info("PGlite server stopped forcefully")
-                except Exception:
-                    self.logger.error("Failed to kill PGlite process!")
-
-        except Exception as e:
-            self.logger.warning(f"Error stopping PGlite: {e}")
+            if self._shared_engine is not None:
+                await self._shared_engine.dispose()
         finally:
-            self.process = None
-            # Clean up shared engine properly
-            if hasattr(self, "_shared_engine") and self._shared_engine is not None:
-                try:
-                    await self._shared_engine.dispose()
-                except Exception as e:
-                    self.logger.warning(f"Error disposing engine: {e}")
-                finally:
-                    self._shared_engine = None
-            if self.config.cleanup_on_exit:
-                self._cleanup_socket()
+            self._shared_engine = None
+            super().stop()
 
 
 __all__ = ["SQLAlchemyAsyncPGliteManager"]
