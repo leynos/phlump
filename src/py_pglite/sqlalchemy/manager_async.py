@@ -1,25 +1,25 @@
 """SQLAlchemy-specific manager for py-pglite.
 
-Extends the core PGliteManager with SQLAlchemy-specific functionality.
+Extends the core process manager with SQLAlchemy-specific functionality.
 """
 
 import time
 
 from typing import Any
 
-from py_pglite.manager import PGliteManager
+from py_pglite.manager import _PGliteProcess
 
 
-class SQLAlchemyAsyncPGliteManager(PGliteManager):
+class SQLAlchemyAsyncPGliteManager(_PGliteProcess):
     """PGlite manager with SQLAlchemy-specific async functionality.
 
-    Extends the core PGliteManager with methods that require async SQLAlchemy.
+    Extends the core process manager with methods that require async SQLAlchemy.
     Use this manager when you need async SQLAlchemy integration.
     """
 
     async def __aenter__(self) -> "SQLAlchemyAsyncPGliteManager":
         """Override to return correct type for type checking."""
-        super().__enter__()
+        self.start()
         return self
 
     async def __aexit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
@@ -198,7 +198,7 @@ class SQLAlchemyAsyncPGliteManager(PGliteManager):
                 await self._shared_engine.dispose()
         finally:
             self._shared_engine = None
-            super().stop()
+            self._stop_process()
 
 
 __all__ = ["SQLAlchemyAsyncPGliteManager"]

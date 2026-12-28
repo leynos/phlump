@@ -69,3 +69,6 @@ To update the lockfile, edit `src/py_pglite/node/package.json`, run
 `npm install --package-lock-only --ignore-scripts --no-audit --no-fund` in
 that directory, review the resolved versions and integrity fields, then run
 the provisioning tests. Commit the manifest and lockfile together.
+
+See [worker lifecycle and reset measurements](docs/worker-lifecycle.md) for
+worker-scoped and ephemeral databases, leases and recycling.
