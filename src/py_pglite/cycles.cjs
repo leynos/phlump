@@ -7,10 +7,13 @@ function protectQueryCycles(server, db) {
       typeof upstream.clearTransactionIfNeeded !== "function") {
     throw new Error("Incompatible PGlite query queue");
   }
+  server.queryQueue = scheduleFrames(upstream, trackProtocol(upstream, db));
+}
+
+// Protocol state belongs to the one backend, independent of queue length.
+function trackProtocol(upstream, db) {
   let owner = null;
   let extended = false;
-  let busy = false;
-  const pending = [];
 
   async function release(id) {
     if (owner !== id) return;
@@ -34,17 +37,27 @@ function protectQueryCycles(server, db) {
     return count;
   }
 
+  return {execute, owner: () => owner};
+}
+
+// Preserve arrival order among eligible jobs, allowing disconnect cleanup
+// through even while a different client holds the transaction.
+function scheduleFrames(upstream, protocol) {
+  let busy = false;
+  const pending = [];
+
   async function pump() {
     if (busy) return;
     busy = true;
     try {
       while (pending.length) {
+        const owner = protocol.owner();
         const index = owner === null ? 0 :
           pending.findIndex(job => job.id === owner || !job.frame);
         if (index < 0) break;
         const [job] = pending.splice(index, 1);
         try {
-          job.resolve(await execute(job));
+          job.resolve(await protocol.execute(job));
         } catch (error) {
           job.reject(error);
         }
@@ -61,7 +74,7 @@ function protectQueryCycles(server, db) {
     });
   }
 
-  server.queryQueue = {
+  return {
     enqueue: schedule,
     getQueueLength: () => pending.length + upstream.getQueueLength(),
     clearQueueForHandler(id) {

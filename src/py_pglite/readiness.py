@@ -1,8 +1,11 @@
-"""Bound TCP and Unix readiness checks for PGliteManager.start.
+"""Decide whether the manager's child has bound its TCP or Unix listener.
 
-The polling policy accepts a clock and transport probe. The manager delegates
-startup diagnostics and stalled-child termination here so failed probes never
-outlive the startup window or publish a server that has already exited.
+``connect_listener`` bounds each socket attempt by the remaining deadline;
+``ProbeSchedule`` injects its clock, sleep and probe for deterministic tests.
+``wait_for_listener`` checks the child before and after a successful probe.
+On expiry it terminates the child, waits five seconds, then kills a child
+that still has not exited. ``PGliteManager`` supplies the child-specific
+listening signal before allowing a transport probe.
 """
 
 import logging
@@ -24,9 +27,11 @@ _LOG = logging.getLogger(__name__)
 
 
 def connect_listener(
-    config: PGliteConfig, factory: Callable[..., socket.socket] | None = None
+    config: PGliteConfig,
+    timeout: float,
+    factory: Callable[..., socket.socket] | None = None,
 ) -> None:
-    """Attempt a single connection and close even refused probe sockets."""
+    """Attempt one bounded connection and close even refused probe sockets."""
     if config.use_tcp:
         family = socket.AF_INET
         address: str | tuple[str, int] = (config.tcp_host, config.tcp_port)
@@ -37,7 +42,7 @@ def connect_listener(
         address = config.socket_path
     create = factory or socket.socket
     with closing(create(family, socket.SOCK_STREAM)) as probe:
-        probe.settimeout(1)
+        probe.settimeout(min(1.0, timeout))
         probe.connect(address)
 
 
@@ -47,7 +52,7 @@ class ProbeSchedule:
 
     now: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
-    probe: Callable[[PGliteConfig], None] = connect_listener
+    probe: Callable[[PGliteConfig, float], None] = connect_listener
 
 
 class _Outcome(Enum):
@@ -60,25 +65,27 @@ def _poll(
     process: subprocess.Popen, config: PGliteConfig, schedule: ProbeSchedule
 ) -> tuple[_Outcome, int]:
     """Stop at the first terminal event without changing the child."""
-    start = schedule.now()
+    deadline = schedule.now() + config.timeout
     attempts = 0
-    while (elapsed := schedule.now() - start) < config.timeout:
+    while (remaining := deadline - schedule.now()) > 0:
         if process.poll() is not None:
             return _Outcome.EXITED, attempts
         attempts += 1
         try:
-            schedule.probe(config)
+            schedule.probe(config, remaining)
         except OSError as exc:
             _LOG.debug(
-                "Listener probe refused attempt=%d elapsed=%.3f error=%s",
+                "Listener probe refused attempt=%d remaining=%.3f error=%s",
                 attempts,
-                elapsed,
+                remaining,
                 type(exc).__name__,
             )
-            schedule.sleep(
-                min(0.5, max(0.0, config.timeout - (schedule.now() - start)))
-            )
+            schedule.sleep(min(0.5, max(0.0, deadline - schedule.now())))
         else:
+            if process.poll() is not None:
+                return _Outcome.EXITED, attempts
+            if schedule.now() >= deadline:
+                return _Outcome.EXPIRED, attempts
             return _Outcome.READY, attempts
     return _Outcome.EXPIRED, attempts
 

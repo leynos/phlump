@@ -1,8 +1,17 @@
-"""Core PGlite process management."""
+"""Own a PGlite child process and its private generated socket bridge.
+
+``PGliteManager`` prepares the bridge and its dependencies, starts and stops
+only its child, and supplies framework-specific connection settings. Startup
+delegates bounded TCP and Unix polling to ``readiness.wait_for_listener``.
+The generated JavaScript reports its actual listening event with a per-start
+token; a failed deadline terminates the child and escalates to kill after
+five seconds. Readiness diagnostics use the manager's configured log level.
+"""
 
 import json
 import logging
 import os
+import secrets
 import subprocess  # nosec B404 - subprocess needed for npm/node process management
 import sys
 import tempfile
@@ -18,6 +27,8 @@ import psutil
 from py_pglite import __version__
 from py_pglite.config import PGliteConfig
 from py_pglite.extensions import SUPPORTED_EXTENSIONS
+from py_pglite.readiness import ProbeSchedule
+from py_pglite.readiness import connect_listener
 from py_pglite.readiness import wait_for_listener
 from py_pglite.utils import find_pglite_modules
 
@@ -45,6 +56,8 @@ class PGliteManager:
         self.work_dir: Path | None = None
         self._original_cwd: str | None = None
         self._shared_engine: Any | None = None
+        self._readiness_path: Path | None = None
+        self._readiness_token: str | None = None
 
         # Set up logging
         self.logger = logging.getLogger(__name__)
@@ -52,7 +65,13 @@ class PGliteManager:
         handler.setLevel(self.config.log_level_int)
         if not self.logger.handlers:
             self.logger.addHandler(handler)
+        self.logger.handlers[0].setLevel(self.config.log_level_int)
         self.logger.setLevel(self.config.log_level_int)
+        readiness_logger = logging.getLogger("py_pglite.readiness")
+        if not readiness_logger.handlers:
+            readiness_logger.addHandler(self.logger.handlers[0])
+        readiness_logger.handlers[0].setLevel(self.config.log_level_int)
+        readiness_logger.setLevel(self.config.log_level_int)
 
     def __enter__(self) -> "PGliteManager":
         """Context manager entry."""
@@ -90,9 +109,13 @@ class PGliteManager:
 
         # Create pglite_manager.js if it doesn't exist
         manager_js = work_dir / "pglite_manager.js"
-        if not manager_js.exists():
+        script = self._listener_script()
+        if manager_js.exists():
+            if manager_js.read_text() != script:
+                raise RuntimeError(f"Incompatible PGlite manager script: {manager_js}")
+        else:
             with open(manager_js, "w") as f:
-                f.write(self._listener_script())
+                f.write(script)
 
         return work_dir
 
@@ -119,6 +142,7 @@ class PGliteManager:
         return dedent(f"""
             const {{ PGlite }} = require('@electric-sql/pglite');
             const {{ PGLiteSocketServer }} = require('@electric-sql/pglite-socket');
+            const {{ writeFileSync }} = require('node:fs');
             {ext_requires_str}
 
             {files("py_pglite").joinpath("cycles.cjs").read_text()}
@@ -139,6 +163,12 @@ class PGliteManager:
                         ...address,
                     }});
                     protectQueryCycles(server, db);
+                    server.addEventListener('listening', () => {{
+                        const marker = process.env.PY_PGLITE_READY_FILE;
+                        const token = process.env.PY_PGLITE_READY_TOKEN;
+                        if (!marker || !token) throw new Error('Missing readiness signal');
+                        writeFileSync(marker, `${{process.pid}}:${{token}}`, {{ flag: 'wx', mode: 0o600 }});
+                    }});
                     await server.start();
                     console.log('Server started', address);
 
@@ -176,6 +206,13 @@ class PGliteManager:
                 self.logger.info(f"Cleaned up socket at {socket_path}")
             except Exception as e:
                 self.logger.warning(f"Failed to clean up socket: {e}")
+
+    def _assert_socket_available(self) -> None:
+        """Protect another server's socket from replacement during startup."""
+        if not self.config.use_tcp and Path(self.config.socket_path).exists():
+            raise RuntimeError(
+                f"PGlite socket already exists: {self.config.socket_path}"
+            )
 
     def _kill_existing_processes(self) -> None:
         """Kill any existing PGlite processes that might conflict with this socket."""
@@ -229,6 +266,40 @@ class PGliteManager:
             )
             self.logger.info(f"npm install completed: {result.stdout}")
 
+    def _clear_readiness_signal(self) -> None:
+        """A private marker cleanup failure must not mask the startup result."""
+        marker, self._readiness_path = self._readiness_path, None
+        self._readiness_token = None
+        if marker is not None:
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError as error:
+                self.logger.warning("Cannot remove readiness marker: %s", error)
+
+    def _readiness_signal(self) -> tuple[Path, str]:
+        """Identify the marker written by this process after its bind."""
+        child = self.process
+        if child is None:
+            raise ConnectionRefusedError("No child readiness signal")
+        marker = self._readiness_path
+        if marker is None:
+            raise ConnectionRefusedError("No child readiness signal")
+        token = self._readiness_token
+        if token is None:
+            raise ConnectionRefusedError("No child readiness signal")
+        return marker, f"{child.pid}:{token}"
+
+    def _probe_listener(self, config: PGliteConfig, remaining: float) -> None:
+        """Accept only this child's bound listener before connecting to it."""
+        marker, expected = self._readiness_signal()
+        try:
+            actual = marker.read_text()
+        except FileNotFoundError as exc:
+            raise ConnectionRefusedError("Child has not bound its listener") from exc
+        if actual != expected:
+            raise ConnectionRefusedError("Readiness signal belongs to another child")
+        connect_listener(config, remaining)
+
     def start(self) -> None:
         """Start the PGlite server."""
         if self.process is not None:
@@ -238,9 +309,11 @@ class PGliteManager:
         # Setup work directory first so it's available for cleanup logic
         self.work_dir = self._setup_work_dir()
 
+        # An existing Unix socket may belong to another live process.
+        self._assert_socket_available()
+
         # Setup
         self._kill_existing_processes()
-        self._cleanup_socket()
 
         self._original_cwd = os.getcwd()
         os.chdir(self.work_dir)
@@ -263,6 +336,13 @@ class PGliteManager:
                 env["NODE_PATH"] = str(node_modules_path)
                 self.logger.info(f"Setting NODE_PATH to: {node_modules_path}")
 
+            self._readiness_token = secrets.token_hex(16)
+            self._readiness_path = (
+                self.work_dir / f".pglite-ready-{self._readiness_token}"
+            )
+            env["PY_PGLITE_READY_FILE"] = str(self._readiness_path)
+            env["PY_PGLITE_READY_TOKEN"] = self._readiness_token
+
             # Start PGlite process with limited output buffering
             self.logger.info("Starting PGlite server...")
             # nosec B603,B607 - node with fixed script, safe for testing library
@@ -279,10 +359,13 @@ class PGliteManager:
                 else None,  # Create new process group on Unix
             )
 
-            wait_for_listener(self.process, self.config)
+            wait_for_listener(
+                self.process, self.config, ProbeSchedule(probe=self._probe_listener)
+            )
             self.logger.info("PGlite server started successfully")
 
         finally:
+            self._clear_readiness_signal()
             # Restore working directory
             if self._original_cwd:
                 os.chdir(self._original_cwd)

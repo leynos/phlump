@@ -11,11 +11,23 @@ to detect exchanged results. Do not infer independent session isolation.
 ## Readiness and ownership
 
 Keep polling separate from the manager so tests can supply a monotonic
-clock, delay and probe. `wait_for_listener` checks child exit before each
-eligible attempt. TCP connects to the configured host and port. Unix
-requires the socket path and retries even after a connection refusal.
+clock, delay and probe through `ProbeSchedule`. The generated child writes
+its PID and a per-start token after its listening event. Verify that signal
+before connecting so an unrelated listener cannot satisfy the probe.
+Reject an existing Unix socket before starting the child.
+
+`wait_for_listener` checks the child before and after the connection attempt.
+Limit the socket timeout to the remaining budget and reject late successes.
+TCP connects to the configured host and port. Unix requires the socket path
+and retries even after a connection refusal.
 Every probe closes its socket. A successful connection establishes listener
 readiness only. Consumers must verify SQL before publishing an endpoint.
+
+Install the locked test dependencies with `uv sync --frozen --all-extras`.
+Hypothesis generates probe schedules and interleavings of multiple clients.
+Run `uv run pytest -n 0 tests/test_query_cycles.py` with Node installed.
+The harness loads the packaged JavaScript, records the frames admitted to
+the upstream queue and compares them with a Python ownership model.
 
 The two-second test deadline admits four attempts at half-second intervals.
 A generated schedule also varies deadlines, refusals and child exit. A

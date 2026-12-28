@@ -31,6 +31,7 @@ class TestEnhancedProcessCleanup:
 
         with (
             patch.object(manager, "_kill_existing_processes"),
+            patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
             patch("os.getcwd", return_value="/original/dir"),
@@ -41,13 +42,10 @@ class TestEnhancedProcessCleanup:
             ),
             patch("subprocess.Popen", return_value=mock_process) as mock_popen,
             patch("pathlib.Path.exists", return_value=True),
-            patch("socket.socket") as mock_socket_class,
+            patch.object(manager, "_probe_listener"),
             patch("time.sleep"),
             patch("os.setsid", mock_setsid),
         ):
-            mock_socket = Mock()
-            mock_socket_class.return_value = mock_socket
-
             manager.start()
 
             # Check that subprocess.Popen was called with preexec_fn
@@ -65,6 +63,7 @@ class TestEnhancedProcessCleanup:
 
         with (
             patch.object(manager, "_kill_existing_processes"),
+            patch.object(manager, "_assert_socket_available"),
             patch.object(manager, "_cleanup_socket"),
             patch.object(manager, "_setup_work_dir", return_value=Path("/tmp/test")),
             patch("os.getcwd", return_value="/original/dir"),
@@ -75,13 +74,10 @@ class TestEnhancedProcessCleanup:
             ),
             patch("subprocess.Popen", return_value=mock_process) as mock_popen,
             patch("pathlib.Path.exists", return_value=True),
-            patch("socket.socket") as mock_socket_class,
+            patch.object(manager, "_probe_listener"),
             patch("time.sleep"),
             patch("os.setsid", None),  # Simulate setsid not available
         ):
-            mock_socket = Mock()
-            mock_socket_class.return_value = mock_socket
-
             manager.start()
 
             # Check that subprocess.Popen was called with preexec_fn=None

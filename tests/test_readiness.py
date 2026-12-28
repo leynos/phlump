@@ -1,8 +1,12 @@
-"""Exercise listener deadlines without spawning a server or sleeping.
+"""Exercise listener deadlines with deterministic schedules and real scripts.
 
 The explicit two-second matrix covers the Ghillie contract. Generated
-schedules vary the timeout, listener availability and child lifetime.
+schedules vary the timeout, listener availability and child lifetime. The
+integration cases exercise the generated JavaScript listener with Node.
 """
+
+import logging
+import socket
 
 from pathlib import Path
 from unittest.mock import Mock
@@ -14,6 +18,7 @@ from hypothesis import settings
 from hypothesis import strategies as st
 
 from py_pglite.config import PGliteConfig
+from py_pglite.manager import PGliteManager
 from py_pglite.readiness import ProbeSchedule
 from py_pglite.readiness import connect_listener
 from py_pglite.readiness import wait_for_listener
@@ -27,7 +32,17 @@ def _exercise(transport: str, timeout: int, refusals: int, exit_at: int) -> None
         tcp_port=5432,
         timeout=timeout,
     )
-    attempts = min(timeout * 2, refusals + 1, exit_at)
+    attempts = 0
+    outcome = "deadline"
+    for _ in range(timeout * 2):
+        if attempts >= exit_at:
+            outcome = "child-exit"
+            break
+        attempts += 1
+        if attempts <= refusals:
+            continue
+        outcome = "child-exit" if attempts >= exit_at else "success"
+        break
     label = f"{transport=} {timeout=} {refusals=} {exit_at=}"
     child = Mock()
     child.poll.side_effect = lambda: int(len(sockets) >= exit_at) or None
@@ -47,11 +62,13 @@ def _exercise(transport: str, timeout: int, refusals: int, exit_at: int) -> None
         return sock
 
     schedule = ProbeSchedule(
-        now=lambda: now, sleep=sleep, probe=lambda cfg: connect_listener(cfg, factory)
+        now=lambda: now,
+        sleep=sleep,
+        probe=lambda cfg, remaining: connect_listener(cfg, remaining, factory),
     )
-    if refusals < min(exit_at, timeout * 2):
+    if outcome == "success":
         wait_for_listener(child, config, schedule)
-    elif exit_at < timeout * 2:
+    elif outcome == "child-exit":
         with pytest.raises(RuntimeError, match="died during startup"):
             wait_for_listener(child, config, schedule)
     else:
@@ -61,7 +78,7 @@ def _exercise(transport: str, timeout: int, refusals: int, exit_at: int) -> None
     assert all(s.connect.call_count == s.close.call_count == 1 for s in sockets), label
     assert now == min(attempts, refusals) * 0.5, label
     assert child.terminate.call_count == int(
-        timeout * 2 <= refusals and timeout * 2 < exit_at
+        outcome == "deadline" and attempts < exit_at
     ), label
 
 
@@ -116,3 +133,134 @@ def test_probe_diagnostics(caplog: pytest.LogCaptureFixture, outcome: str) -> No
         assert "Listener deadline expired" in caplog.text, caplog.text
         assert "error=ConnectionRefusedError" in caplog.text, caplog.text
     assert "endpoint=tcp://127.0.0.1:5432" in caplog.text, caplog.text
+
+
+def test_probe_timeout_uses_remaining_startup_budget() -> None:
+    """A connect must not consume a full second near the deadline."""
+    listener = Mock()
+    config = PGliteConfig(use_tcp=True)
+    connect_listener(config, factory=lambda *_args: listener, timeout=0.2)
+    listener.settimeout.assert_called_once_with(0.2)
+    listener.close.assert_called_once()
+
+
+def test_slow_success_after_deadline_is_not_ready() -> None:
+    """The deadline still applies when a connect eventually succeeds."""
+    now = 0.0
+
+    def slow_probe(*_args: object) -> None:
+        nonlocal now
+        now = 1.1
+
+    child = Mock()
+    child.poll.return_value = None
+    config = PGliteConfig(use_tcp=True, timeout=1)
+    schedule = ProbeSchedule(now=lambda: now, sleep=Mock(), probe=slow_probe)
+    with pytest.raises(RuntimeError, match="failed to start within"):
+        wait_for_listener(child, config, schedule)
+    child.terminate.assert_called_once()
+
+
+def test_child_exit_during_successful_probe_is_not_ready() -> None:
+    """A listener cannot outlive the child that was supposed to own it."""
+    status = None
+
+    def probe(*_args: object) -> None:
+        nonlocal status
+        status = 17
+
+    child = Mock(returncode=17)
+    child.poll.side_effect = lambda: status
+    child.communicate.return_value = ("exited", "")
+    config = PGliteConfig(use_tcp=True, timeout=1)
+    schedule = ProbeSchedule(now=lambda: 0.0, sleep=Mock(), probe=probe)
+    with pytest.raises(RuntimeError, match="died during startup"):
+        wait_for_listener(child, config, schedule)
+    child.terminate.assert_not_called()
+
+
+def test_manager_configures_readiness_logging() -> None:
+    """Its log level must apply to startup diagnostics too."""
+    PGliteManager(PGliteConfig(log_level="INFO"))
+    PGliteManager(PGliteConfig(log_level="DEBUG"))
+    readiness_logger = logging.getLogger("py_pglite.readiness")
+    assert readiness_logger.isEnabledFor(logging.DEBUG)
+    assert readiness_logger.handlers[0].level == logging.DEBUG
+    assert logging.getLogger("py_pglite.manager").handlers[0].level == logging.DEBUG
+
+
+@pytest.fixture(scope="module")
+def runtime_modules(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Install the pinned bridge once for real generated-script checks."""
+    root = tmp_path_factory.mktemp("readiness-runtime")
+    bootstrap = PGliteManager(PGliteConfig(work_dir=root))
+    bootstrap._setup_work_dir()
+    bootstrap._install_dependencies(root)
+    return root / "node_modules"
+
+
+@pytest.mark.parametrize("transport", ["tcp", "unix"])
+def test_foreign_listener_is_not_child_ready(
+    transport: str,
+    runtime_modules: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the generated child's listening event can authorize readiness."""
+    monkeypatch.setenv("NODE_PATH", str(runtime_modules))
+    family = socket.AF_INET if transport == "tcp" else socket.AF_UNIX
+    address = (
+        ("127.0.0.1", 0) if transport == "tcp" else str(tmp_path / ".s.PGSQL.5432")
+    )
+    with socket.socket(family, socket.SOCK_STREAM) as peer:
+        peer.bind(address)
+        peer.listen()
+        port = peer.getsockname()[1] if transport == "tcp" else 5432
+        config = PGliteConfig(
+            work_dir=tmp_path / "server",
+            socket_path=str(address)
+            if transport == "unix"
+            else str(tmp_path / ".s.PGSQL.5432"),
+            use_tcp=transport == "tcp",
+            tcp_port=port,
+            auto_install_deps=False,
+            timeout=15,
+        )
+        manager = PGliteManager(config)
+        try:
+            with pytest.raises(
+                RuntimeError,
+                match="died during startup|failed to start|socket already exists",
+            ):
+                manager.start()
+        finally:
+            manager.stop()
+        with socket.socket(family, socket.SOCK_STREAM) as client:
+            client.connect(peer.getsockname())
+
+
+def test_private_unix_listener_starts_from_generated_script(
+    runtime_modules: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The generated bridge emits readiness after its private Unix bind."""
+    monkeypatch.setenv("NODE_PATH", str(runtime_modules))
+    config = PGliteConfig(
+        work_dir=tmp_path / "server",
+        socket_path=str(tmp_path / ".s.PGSQL.5432"),
+        auto_install_deps=False,
+        timeout=15,
+    )
+    with PGliteManager(config) as manager:
+        assert manager.is_running()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(config.socket_path)
+
+
+def test_existing_incompatible_script_is_rejected(tmp_path: Path) -> None:
+    """A stale bridge cannot silently omit the readiness event."""
+    manager = PGliteManager(PGliteConfig(work_dir=tmp_path))
+    (tmp_path / "pglite_manager.js").write_text("// stale bridge")
+    with pytest.raises(RuntimeError, match="Incompatible PGlite manager script"):
+        manager._setup_work_dir()

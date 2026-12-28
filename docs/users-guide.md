@@ -3,7 +3,7 @@
 Install the pinned Phlump commit in your development environment. Keep using
 the `py_pglite` Python import. Use a private socket and a fresh working
 directory for each server. Existing scripts or Node modules in an old
-directory can select an earlier bridge.
+directory are incompatible if the generated script has changed.
 
 Connect asyncpg to a local loopback listener with `ssl=False` and
 `statement_cache_size=0`. Create fresh connections for each event loop.
@@ -16,7 +16,7 @@ database work on one backend. Keep extended query cycles on one client at
 a time. A second socket does not provide a separate PostgreSQL session.
 Use disposable PostgreSQL to test concurrent writers.
 
-## Migration from upstream 0.5.x
+## Migration from upstream 0.5.x to the unreleased fork
 
 Replace the former single-client assumption with the socket limit above.
 Both the core and SQLAlchemy managers now stop their own child. Close
@@ -25,3 +25,13 @@ Do not share a working directory or socket path. Unix startup retries a
 refused connection even after the socket appears, until the configured
 deadline. Treat a startup failure as a failed fixture when the backend
 is required.
+
+The package version alone cannot identify this fork. For a uv project,
+set `PHLUMP_REV` to the full reviewed commit hash, then run the following
+command and commit the resolved lockfile.
+
+```sh
+uv add --dev "py-pglite[asyncpg] @ git+https://github.com/leynos/phlump.git@${PHLUMP_REV}"
+```
+
+Check that the lockfile records the same revision before starting tests.
