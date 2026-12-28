@@ -66,5 +66,22 @@ cycle with Sync and ask the bridge to roll back before releasing ownership.
 This uses the pinned server's internal queue. Recheck that contract on every
 upgrade. It does not isolate session state or named prepared statements.
 
-The library emits readiness logs only. Applications own metric and trace
-export. Do not log connection credentials or query parameters.
+After startup the manager drains the child pipe and forwards a fixed set of
+bridge events. Debug logs report abandoned cycles and transaction state at
+disconnect. Warnings report dropped frames, protocol failures and socket
+identity conflicts. Avoid raw child output, client identifiers and error
+payloads in logs because they may contain credentials or query parameters.
+Applications own metric and trace export.
+
+The manager checks liveness with `Popen.poll()`. This can reap an exited
+child, so keep the handle until explicit shutdown releases its socket.
+The locked provisioning change removes legacy working-directory changes
+and process discovery. Until then keep each work directory private.
+
+## Coverage in continuous integration
+
+The Python 3.11 test job saves `coverage.xml` as the `coverage-xml` artifact
+for one day. The separate `coverage` job downloads it and uploads to Codecov
+using OpenID Connect with `id-token: write` and `use_oidc: true`. It does
+not use `CODECOV_TOKEN`. Fork and Dependabot pull requests retain the
+artifact and skip the privileged upload.

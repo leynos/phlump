@@ -29,6 +29,7 @@ import psutil
 
 from py_pglite import __version__
 from py_pglite.config import PGliteConfig
+from py_pglite.diagnostics import drain_output
 from py_pglite.extensions import SUPPORTED_EXTENSIONS
 from py_pglite.readiness import ProbeSchedule
 from py_pglite.readiness import connect_listener
@@ -377,6 +378,10 @@ class PGliteManager:
         """Retain only the identity published by this child generation."""
         if self._owned_socket_identity is None:
             self._owned_socket_identity = identity
+        elif identity != self._owned_socket_identity:
+            self.logger.warning(
+                "Published socket identity mismatch at %s", self.config.socket_path
+            )
 
     def start(self) -> None:
         """Start the PGlite server."""
@@ -444,6 +449,7 @@ class PGliteManager:
                 ProbeSchedule(probe=self._probe_listener, logger=self.logger),
             )
             ready = True
+            drain_output(self.process.stdout, self.logger)
             self.logger.info("PGlite server started successfully")
 
         finally:
@@ -521,7 +527,12 @@ class PGliteManager:
     def _release_socket(self) -> None:
         """Remove only the socket inode observed for this child generation."""
         identity, self._owned_socket_identity = self._owned_socket_identity, None
-        if not self.config.cleanup_on_exit or identity is None:
+        if not self.config.cleanup_on_exit or self.config.use_tcp:
+            return
+        if identity is None:
+            self.logger.info(
+                "Preserving %s without recorded identity", self.config.socket_path
+            )
             return
         try:
             entry = Path(self.config.socket_path).stat()
@@ -532,6 +543,10 @@ class PGliteManager:
             return
         if (entry.st_dev, entry.st_ino) == identity:
             self._cleanup_socket()
+        else:
+            self.logger.warning(
+                "Preserving %s after identity mismatch", self.config.socket_path
+            )
 
     def is_running(self) -> bool:
         """Check if PGlite process is running."""

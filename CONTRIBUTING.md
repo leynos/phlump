@@ -307,7 +307,7 @@ Add the extension's details to `py_pglite/extensions.py`.
 ```python
 # py_pglite/extensions.py
 SUPPORTED_EXTENSIONS = {
-    "pgvector": {"module": "@electric-sql/pglite/vector", "name": "vector"},
+    "pgvector": {"module": "@electric-sql/pglite-pgvector", "name": "vector"},
     "new_extension": {"module": "npm-package-name", "name": "js_export_name"},
 }
 ```
@@ -449,7 +449,7 @@ def test_django_backend_ready(db):
 
 **Issue:** `psycopg.errors.ConnectionTimeout` when creating tables or running DDL operations.
 
-**Cause:** PGlite's socket server handles one connection at a time. Multiple SQLAlchemy engines caused connection conflicts.
+**Cause:** The bridge accepts up to 32 sockets. They share one PGlite backend and execute queries serially.
 
 **Solution:** py-pglite now uses a shared engine architecture automatically. All `get_engine()` calls return the same instance, preventing timeouts.
 

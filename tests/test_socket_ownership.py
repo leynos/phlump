@@ -238,10 +238,14 @@ def test_tcp_marker_never_claims_a_socket_file(tmp_path: Path) -> None:
         manager._readiness_path.write_text(
             json.dumps({"pid": 12345, "token": "token", "socket": None})
         )
-        manager._probe_listener(manager.config, 1.0)
-        manager.stop()
-        assert manager._owned_socket_identity is None
-        assert not path.exists()
+        with _listener(path) as foreign:
+            original = path.stat()
+            manager._probe_listener(manager.config, 1.0)
+            manager.stop()
+            assert manager._owned_socket_identity is None
+            assert path.stat().st_ino == original.st_ino
+            with socket.socket(socket.AF_UNIX) as client:
+                client.connect(foreign.getsockname())
 
 
 def _write_node_stubs(tmp_path: Path) -> Path:

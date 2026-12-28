@@ -38,9 +38,11 @@ function trackProtocol(upstream, db) {
     // A disconnect can arrive between Parse or Bind and Sync. Finish that
     // protocol cycle before the upstream queue decides whether to roll back.
     if (extended) {
+      console.error("PHLUMP drain");
       await upstream.enqueue(id, Uint8Array.of(SYNC.charCodeAt(0), 0, 0, 0, 4), () => {});
       extended = false;
     }
+    console.error("PHLUMP transaction=" + Boolean(db.isInTransaction()));
     await upstream.clearTransactionIfNeeded(id);
     owner = null;
   }
@@ -77,6 +79,7 @@ function scheduleFrames(upstream, protocol) {
         try {
           job.resolve(await protocol.execute(job));
         } catch (error) {
+          console.error(job.frame ? "PHLUMP execute-failed" : "PHLUMP release-failed");
           job.reject(error);
         }
       }
@@ -96,6 +99,7 @@ function scheduleFrames(upstream, protocol) {
     enqueue: schedule,
     getQueueLength: () => pending.length + upstream.getQueueLength(),
     clearQueueForHandler(id) {
+      const initial = pending.length;
       for (let index = pending.length - 1; index >= 0; index--) {
         const job = pending[index];
         if (job.id === id && job.frame) {
@@ -103,6 +107,8 @@ function scheduleFrames(upstream, protocol) {
           job.reject(new Error("Handler disconnected"));
         }
       }
+      const removed = initial - pending.length;
+      if (removed) console.error("PHLUMP rejected=" + removed);
     },
     clearTransactionIfNeeded: id => schedule(id),
   };

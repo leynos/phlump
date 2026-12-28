@@ -321,7 +321,11 @@ def test_sqlalchemy_shutdown_preserves_peer_server(
         first.start()
         peer.start()
         assert asyncio.run(query_peer()) == 1, "peer unavailable before owner stop"
+        child = first.process
+        assert child is not None
         first.stop()
+        assert child.poll() is not None
+        assert first.process is None
         assert asyncio.run(query_peer()) == 1, "peer unavailable after owner stop"
     finally:
         first.stop()

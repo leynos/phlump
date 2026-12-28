@@ -225,9 +225,15 @@ def test_cleanup_cannot_displace_the_deadline(
     if signal_error:
         child.terminate.side_effect = PermissionError("signal rejected")
     child.wait.side_effect = subprocess.TimeoutExpired("node", 5)
+    now = 0.0
+
+    def advance(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
     schedule = ProbeSchedule(
-        now=Mock(side_effect=[0, 0, 0, 1, 1, 1]),
-        sleep=Mock(),
+        now=lambda: now,
+        sleep=advance,
         probe=Mock(
             side_effect=ConnectionRefusedError("Child socket changed after bind")
         ),
