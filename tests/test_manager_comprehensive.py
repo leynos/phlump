@@ -539,7 +539,7 @@ class TestProcessLifecycle:
             # Should not raise exception
             manager.stop()
 
-            assert manager.process is None
+            assert manager.process is mock_process
 
 
 class TestConnectionAndStatus:

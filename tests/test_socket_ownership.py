@@ -108,14 +108,31 @@ def test_stop_preserves_listener_replacing_owned_socket(tmp_path: Path) -> None:
             peer.close()
 
 
+def _deny_socket_stat(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Fail only the ownership check after the child publishes its identity."""
+    stat = Path.stat
+
+    def restricted(candidate: Path, **kwargs: bool) -> os.stat_result:
+        """Preserve unrelated file accesses during teardown."""
+        if candidate == path:
+            raise PermissionError("cannot inspect child socket")
+        return stat(candidate, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", restricted)
+
+
+@pytest.mark.parametrize("deny_stat", [False, True])
 def test_child_exit_before_probe_releases_only_its_published_socket(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_stat: bool,
 ) -> None:
     """A bound child can die before polling without leaving a stale socket."""
     path = tmp_path / ".s.PGSQL.5432"
     manager = PGliteManager(
         PGliteConfig(socket_path=str(path), work_dir=tmp_path / "work")
     )
+    original = Path.cwd()
     child = Mock(pid=12345, returncode=1)
     child.poll.return_value = 1
     child.communicate.return_value = ("child exited", None)
@@ -127,6 +144,8 @@ def test_child_exit_before_probe_releases_only_its_published_socket(
         marker = Path(str(kwargs["env"]["PY_PGLITE_READY_FILE"]))
         token = str(kwargs["env"]["PY_PGLITE_READY_TOKEN"])
         marker.write_text(json.dumps(_socket_marker(path, pid=child.pid, token=token)))
+        if deny_stat:
+            _deny_socket_stat(monkeypatch, path)
         return child
 
     try:
@@ -140,7 +159,9 @@ def test_child_exit_before_probe_releases_only_its_published_socket(
                 with manager:
                     pytest.fail("a dead child cannot be ready")
         assert manager.process is None
-        assert not path.exists()
+        assert Path.cwd() == original
+        monkeypatch.undo()
+        assert path.exists() == deny_stat
         assert not list((tmp_path / "work").glob(".pglite-ready-*"))
     finally:
         if owned is not None:

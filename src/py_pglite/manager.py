@@ -448,14 +448,15 @@ class PGliteManager:
             self.logger.info("PGlite server started successfully")
 
         finally:
-            self._clear_readiness_signal()
-            # A failed __enter__ never reaches __exit__. Only the synchronous
-            # process layer has started, even for an async engine adapter.
-            if not ready:
-                PGliteManager.stop(self)
-            # Restore working directory
-            if self._original_cwd:
-                os.chdir(self._original_cwd)
+            try:
+                self._clear_readiness_signal()
+                # A failed __enter__ never reaches __exit__. Only the synchronous
+                # process layer has started, even for an async engine adapter.
+                if not ready:
+                    PGliteManager.stop(self)
+            finally:
+                if self._original_cwd:
+                    os.chdir(self._original_cwd)
 
     def stop(self) -> None:
         """Stop the PGlite server."""
@@ -465,15 +466,17 @@ class PGliteManager:
         try:
             # poll() reaps a finished child. Its PID can then belong to a
             # different process, so never signal that numeric PID again.
-            if self.process.poll() is not None:
-                return
-            self._signal_child(self.process, 15)
-            self._reap_child(self.process)
+            if self.process.poll() is None:
+                self._signal_child(self.process, 15)
+                self._reap_child(self.process)
         except Exception as error:
-            self.logger.warning("Error stopping PGlite: %s", error)
-        finally:
-            self.process = None
-            self._release_socket()
+            # An unconfirmed shutdown still owns its endpoint. Keep the handle
+            # so a later stop can retry without hiding a startup exception.
+            self.logger.error("Cannot confirm PGlite shutdown: %s", error)
+            return
+
+        self.process = None
+        self._release_socket()
 
     @staticmethod
     def _signal_child(child: subprocess.Popen[str], number: int) -> None:
@@ -500,11 +503,8 @@ class PGliteManager:
                 "PGlite process didn't stop gracefully, force killing..."
             )
             self._signal_child(child, 9)
-            try:
-                child.wait(timeout=2)
-                self.logger.info("PGlite server stopped forcefully")
-            except subprocess.TimeoutExpired:
-                self.logger.error("Failed to kill PGlite process!")
+            child.wait(timeout=2)
+            self.logger.info("PGlite server stopped forcefully")
 
     def _release_socket(self) -> None:
         """Remove only the socket inode observed for this child generation."""
@@ -514,6 +514,9 @@ class PGliteManager:
         try:
             entry = Path(self.config.socket_path).stat()
         except FileNotFoundError:
+            return
+        except OSError as error:
+            self.logger.warning("Cannot verify socket ownership: %s", error)
             return
         if (entry.st_dev, entry.st_ino) == identity:
             self._cleanup_socket()

@@ -249,6 +249,10 @@ class TestEnhancedStopMethod:
         ):
             manager.stop()
 
+            assert manager.process is mock_process
+            mock_process.poll.return_value = 1
+            manager.stop()
+            assert manager.process is None
             signal_group.assert_not_called()
             mock_process.terminate.assert_called_once()
             mock_process.kill.assert_called_once()
