@@ -8,6 +8,9 @@ Read the [users' guide](docs/users-guide.md) for local connections,
 shutdown and migration. See the [developers' guide](docs/developers-guide.md)
 for the pinned bridge and its readiness contract.
 
+See the [wire qualification](docs/wire-conformance.md) for the tested
+client settings, transport regressions and shared-session limitations.
+
 ## Using the fork
 
 Pin the reviewed Git revision in your test dependencies. Follow the

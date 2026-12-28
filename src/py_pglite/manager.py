@@ -156,6 +156,7 @@ class PGliteManager:
 
             {files("py_pglite").joinpath("cycles.cjs").read_text()}
 
+            {files("py_pglite").joinpath("termination_adapter.js").read_text()}
             const address = {json.dumps(address)};
 
             async function startServer() {{
@@ -173,6 +174,7 @@ class PGliteManager:
                     }});
                     protectQueryCycles(server, db);
                     server.addEventListener('listening', () => {{
+                        installTerminateAdapter(server);
                         {marker_script}
                     }});
                     await server.start();

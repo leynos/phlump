@@ -264,6 +264,7 @@ exports.PGLiteSocketServer = class {
   constructor({ path, host, port }) {
     this.address = path ? path : {host, port};
     this.listener = net.createServer();
+    this.server = this.listener;
     this.queryQueue = {enqueue: async () => 0,
       clearTransactionIfNeeded: async () => {}, getQueueLength: () => 0};
     this.originalQueue = this.queryQueue;

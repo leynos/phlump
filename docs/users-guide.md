@@ -3,13 +3,13 @@
 Install the pinned Phlump commit in your development environment. Keep using
 the `py_pglite` Python import. Use a private socket and a fresh working
 directory for each server. Existing scripts or Node modules in an old
-directory are incompatible if the generated script has changed.
+directory are rejected if they disagree with the generated bridge.
 
 Connect asyncpg to a local loopback listener with `ssl=False` and
 `statement_cache_size=0`. Create fresh connections for each event loop.
 Finish each transaction before handing the database to another client.
-Call `connection.terminate()` after commit or rollback. A graceful close
-can stall on the unadapted bridge. Keep TLS enabled for remote PostgreSQL.
+Call `connection.terminate()` after commit or rollback. The pinned adapter also
+supports `await connection.close()` after pending replies have drained. Keep TLS enabled for remote PostgreSQL.
 
 The bridge accepts up to 32 sockets for connection handover. It serializes
 database work on one backend. Keep extended query cycles on one client at
