@@ -47,7 +47,7 @@ class TestPGliteManagerInitialization:
 
         manager = PGliteManager(config)
         assert manager.logger.level == config.log_level_int
-        assert len(manager.logger.handlers) == 1
+        assert manager.logger.hasHandlers()
 
 
 class TestPGliteManagerContextManager:

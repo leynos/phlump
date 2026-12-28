@@ -186,6 +186,24 @@ def test_child_exit_during_successful_probe_is_not_ready() -> None:
     child.terminate.assert_not_called()
 
 
+def test_manager_propagates_startup_diagnostics() -> None:
+    """A configured application handler receives the manager's probe records."""
+    application = logging.getLogger("py_pglite.manager")
+    previous = application.level
+    handler = Mock(level=logging.INFO)
+    application.addHandler(handler)
+    try:
+        manager = PGliteManager(PGliteConfig(log_level="INFO"))
+        child = Mock()
+        child.poll.return_value = None
+        schedule = ProbeSchedule(probe=Mock(), logger=manager.logger)
+        wait_for_listener(child, manager.config, schedule)
+        assert "Listener ready" in handler.handle.call_args.args[0].getMessage()
+        assert application.level == previous
+    finally:
+        application.removeHandler(handler)
+
+
 def test_manager_configures_readiness_logging() -> None:
     """One manager must not reconfigure another or an application handler."""
     shared = logging.getLogger("py_pglite.readiness")

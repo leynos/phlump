@@ -65,8 +65,10 @@ class PGliteManager:
 
         # Keep each server's diagnostics independent of other managers and
         # handlers installed by the embedding application.
-        self.logger = logging.Logger(__name__, self.config.log_level_int)
-        self.logger.addHandler(logging.StreamHandler(sys.stdout))
+        self.logger = logging.Logger(f"{__name__}.server", self.config.log_level_int)
+        self.logger.parent = logging.getLogger(__name__)
+        if not self.logger.hasHandlers():
+            self.logger.addHandler(logging.StreamHandler(sys.stdout))
 
     def __enter__(self) -> "PGliteManager":
         """Context manager entry."""
