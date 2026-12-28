@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 _MAX_CLIENT_CONNECTIONS = 32
 
 
-class PGliteManager:
+class _PGliteProcess:
     """Manages PGlite process lifecycle for testing.
 
     Framework-agnostic PGlite process manager. Provides database connections
@@ -77,15 +77,6 @@ class PGliteManager:
         self.logger.parent = logging.getLogger(__name__)
         if not self.logger.hasHandlers():
             self.logger.addHandler(logging.StreamHandler(sys.stdout))
-
-    def __enter__(self) -> "PGliteManager":
-        """Context manager entry."""
-        self.start()
-        return self
-
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        """Context manager exit."""
-        self.stop()
 
     def _setup_work_dir(self) -> Path:
         """Setup working directory for PGlite files."""
@@ -383,10 +374,6 @@ class PGliteManager:
         else:
             self._clear_readiness_signal()
 
-    def stop(self) -> None:
-        """Reap this manager's child and release its private socket."""
-        self._stop_process()
-
     def _stop_process(self) -> None:
         """Log unconfirmed shutdown and retain process and proof for retry."""
         if self.process is None:
@@ -536,6 +523,45 @@ class PGliteManager:
 
         return False
 
+    def get_psycopg_uri(self) -> str:
+        """Get the database URI for psycopg usage.
+
+        Returns:
+            PostgreSQL URI string compatible with psycopg
+
+        Raises:
+            RuntimeError: If PGlite server is not running
+        """
+        return self._running_config().get_psycopg_uri()
+
+    def get_asyncpg_uri(self) -> str:
+        """Get the database URI for asyncpg usage.
+
+        Returns:
+            PostgreSQL URI string compatible with asyncpg.connect()
+
+        Raises:
+            RuntimeError: If PGlite server is not running
+        """
+        return self._running_config().get_asyncpg_uri()
+
+
+class PGliteManager(_PGliteProcess):
+    """Provide synchronous cleanup and readiness for a private process."""
+
+    def __enter__(self) -> "PGliteManager":
+        """Context manager entry."""
+        self.start()
+        return self
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        """Context manager exit."""
+        self.stop()
+
+    def stop(self) -> None:
+        """Reap the server owned by this manager."""
+        self._stop_process()
+
     def wait_for_ready(self, max_retries: int = 15, delay: float = 1.0) -> bool:
         """Wait for database to be ready (framework-agnostic).
 
@@ -561,25 +587,3 @@ class PGliteManager:
             if self.process is not None:
                 raise RuntimeError("Cannot restart before confirming shutdown")
         self.start()
-
-    def get_psycopg_uri(self) -> str:
-        """Get the database URI for psycopg usage.
-
-        Returns:
-            PostgreSQL URI string compatible with psycopg
-
-        Raises:
-            RuntimeError: If PGlite server is not running
-        """
-        return self._running_config().get_psycopg_uri()
-
-    def get_asyncpg_uri(self) -> str:
-        """Get the database URI for asyncpg usage.
-
-        Returns:
-            PostgreSQL URI string compatible with asyncpg.connect()
-
-        Raises:
-            RuntimeError: If PGlite server is not running
-        """
-        return self._running_config().get_asyncpg_uri()

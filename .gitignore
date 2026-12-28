@@ -203,3 +203,6 @@ perf-tests/
 
 # JetBrains IDEs
 .idea/
+
+# Local benchmark runtime cache
+.uv-cache/
