@@ -1,0 +1,24 @@
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 1, "rss": 616161280, "heapUsed": 21354912, "arrayBuffers": 63385580}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 100, "rss": 520388608, "heapUsed": 30251600, "arrayBuffers": 113587332}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 200, "rss": 564830208, "heapUsed": 25369336, "arrayBuffers": 134812092}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 300, "rss": 653381632, "heapUsed": 36761448, "arrayBuffers": 191169748}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 400, "rss": 713965568, "heapUsed": 46868496, "arrayBuffers": 240551335}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 500, "rss": 664662016, "heapUsed": 47812488, "arrayBuffers": 119390489}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 600, "rss": 698478592, "heapUsed": 24289344, "arrayBuffers": 140764512}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 700, "rss": 763490304, "heapUsed": 31060632, "arrayBuffers": 194800449}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 800, "rss": 814821376, "heapUsed": 28677856, "arrayBuffers": 228237512}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 900, "rss": 718155776, "heapUsed": 44418408, "arrayBuffers": 115785676}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 1000, "rss": 729550848, "heapUsed": 24855176, "arrayBuffers": 141016166}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 1100, "rss": 746590208, "heapUsed": 33728056, "arrayBuffers": 197132704}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 1200, "rss": 807862272, "heapUsed": 34115824, "arrayBuffers": 262583432}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 1300, "rss": 717578240, "heapUsed": 28451696, "arrayBuffers": 111034264}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 1400, "rss": 718364672, "heapUsed": 51335024, "arrayBuffers": 144012797}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 1500, "rss": 755257344, "heapUsed": 31952096, "arrayBuffers": 196234007}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 1600, "rss": 788381696, "heapUsed": 28559384, "arrayBuffers": 228229320}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 1700, "rss": 712314880, "heapUsed": 23032920, "arrayBuffers": 105097546}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 1800, "rss": 730140672, "heapUsed": 51614312, "arrayBuffers": 144004605}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 1900, "rss": 746676224, "heapUsed": 30470152, "arrayBuffers": 194546497}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 2000, "rss": 819523584, "heapUsed": 28931888, "arrayBuffers": 228239929}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 2100, "rss": 718475264, "heapUsed": 29279592, "arrayBuffers": 111102848}
+{"version": "0.5.17", "count": 2100, "budget": 400, "done": 2100, "rss": 718475264, "heapUsed": 29306216, "arrayBuffers": 111102848}
+{"version": "0.5.17", "done": 2100, "budget": 400, "starts": [2625.773168, 2055.5492779999986, 1860.745673999998, 1989.031081000001, 2423.564658000003, 1783.1187399999908], "medianMs": 43.636295000003884, "p95Ms": 61.20110399999976, "peakRssKiB": 1002380}

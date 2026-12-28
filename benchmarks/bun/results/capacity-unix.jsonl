@@ -1,0 +1,6 @@
+{"mode": "bun-bun", "transport": "unix", "count": 20, "runtime": "bun", "cache_key": "54b89b1780da35e42c3616ff5c3e676d452bb39edc40ff25062f130773a98ca1", "connected": 20, "queried": 20, "errors": []}
+{"mode": "bun-bun", "transport": "unix", "count": 24, "runtime": "bun", "cache_key": "54b89b1780da35e42c3616ff5c3e676d452bb39edc40ff25062f130773a98ca1", "connected": 24, "queried": 24, "errors": []}
+{"mode": "bun-bun", "transport": "unix", "count": 28, "runtime": "bun", "cache_key": "54b89b1780da35e42c3616ff5c3e676d452bb39edc40ff25062f130773a98ca1", "connected": 28, "queried": 28, "errors": []}
+{"mode": "bun-bun", "transport": "unix", "count": 30, "runtime": "bun", "cache_key": "54b89b1780da35e42c3616ff5c3e676d452bb39edc40ff25062f130773a98ca1", "connected": 30, "queried": 30, "errors": []}
+{"mode": "bun-bun", "transport": "unix", "count": 31, "runtime": "bun", "cache_key": "54b89b1780da35e42c3616ff5c3e676d452bb39edc40ff25062f130773a98ca1", "connected": 31, "queried": 31, "errors": []}
+{"mode": "bun-bun", "transport": "unix", "count": 32, "runtime": "bun", "cache_key": "54b89b1780da35e42c3616ff5c3e676d452bb39edc40ff25062f130773a98ca1", "connected": 31, "queried": 31, "errors": ["ConnectionDoesNotExistError: connection was closed in the middle of operation"]}

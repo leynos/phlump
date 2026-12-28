@@ -1,0 +1,19 @@
+{
+  "recorded_date": "2026-12-28",
+  "os": "Linux 6.6.87.2-microsoft-standard-WSL2 x86_64",
+  "cpu": "AMD Ryzen Threadripper PRO 3955WX 16-Cores",
+  "affinity_cpus": 8,
+  "memory_gib": 70,
+  "python": "3.13.11",
+  "npm": "11.20.0",
+  "node": "v26.13.0",
+  "bun": "1.4.3",
+  "bun_lock_sha256": "4f1cb52150e6a97831db3327345b703536b43f33afa09addf62141296799f14a",
+  "pglite": "0.5.17",
+  "pglite_socket": "0.2.20",
+  "pglite_pgvector": "0.0.18",
+  "qualification_worktree": "qualification-273, provisional #2/#3/#4 integration",
+  "final_issue_3_provisioner_matches_qualification_copy": true,
+  "bun_revision": "1.4.3+c6da4a4d3",
+  "bun_binary_sha256": "7ce7d6b654eddeec20afddf2396317fba6dc19ab52788a27e894e1806bf8f24b"
+}

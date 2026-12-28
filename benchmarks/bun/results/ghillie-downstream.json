@@ -1,0 +1,60 @@
+{
+  "candidate_commit": "a09cb26e373ce48b54d0d23265f263b2a72ed46c",
+  "consumer": "leynos/ghillie issue #272",
+  "xdist_workers": 4,
+  "cpu_affinity": "0-15",
+  "command": "taskset -c 0-15 .venv/bin/python -m pytest -p qualify_runtime -n4 -q",
+  "rows": [
+    {
+      "label": "coldB",
+      "installer_runtime": "npm-node",
+      "cache": "strict cold",
+      "pytest_seconds": 99.73,
+      "passed": 1763,
+      "skipped": 19,
+      "warnings": 8,
+      "starts": 6,
+      "exits": 6,
+      "peak_rss_bytes": 728723456,
+      "peak_js_heap_used_bytes": 52494184,
+      "log": "benchmarks/bun/results/ghillie-coldB.log",
+      "log_sha256": "5cf620143aa028025857e19b58a6901ed3c9bd0083342bea188be2e5a9a1d19a",
+      "trace": "benchmarks/bun/results/ghillie-coldB.jsonl",
+      "trace_sha256": "a4c1bd1ee8622da48a1849c29071aec2c3a3079ee63b7c8b71f810a56893bc52"
+    },
+    {
+      "label": "warmB",
+      "installer_runtime": "npm-node",
+      "cache": "warm offline",
+      "pytest_seconds": 102.09,
+      "passed": 1763,
+      "skipped": 19,
+      "warnings": 8,
+      "starts": 6,
+      "exits": 6,
+      "peak_rss_bytes": 780046336,
+      "peak_js_heap_used_bytes": 65139440,
+      "log": "benchmarks/bun/results/ghillie-warmB.log",
+      "log_sha256": "56d087f4ccdd380a2df1b41029e303b8611500bc274383a900eb43910174d42a",
+      "trace": "benchmarks/bun/results/ghillie-warmB.jsonl",
+      "trace_sha256": "e1e454e669f89e86b5b943d1dcfbc2e0aa57c101f356b0afa2c15751338d1dd0"
+    },
+    {
+      "label": "bunB",
+      "installer_runtime": "bun-node",
+      "cache": "Bun installer with Node",
+      "pytest_seconds": 105.37,
+      "passed": 1763,
+      "skipped": 19,
+      "warnings": 8,
+      "starts": 6,
+      "exits": 6,
+      "peak_rss_bytes": 763813888,
+      "peak_js_heap_used_bytes": 55193808,
+      "log": "benchmarks/bun/results/ghillie-bunB.log",
+      "log_sha256": "db6eb3a9e3159605deb92422ed34cc796b28a9571b2e5326f3e9481bf7361d2d",
+      "trace": "benchmarks/bun/results/ghillie-bunB.jsonl",
+      "trace_sha256": "d9454137448381ece157ffe8507e8e0706f1722469b304720b7fc93f218cd95f"
+    }
+  ]
+}

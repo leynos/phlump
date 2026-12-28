@@ -1,0 +1,10 @@
+{
+  "provisional_head": "f6329b04dd593bf24fb88e3b3621677bacd42e3e",
+  "source_fingerprint_sha256": "eaf7c6c98344619d4f781b24e308baa084c42e63c6c57f24fc2bf7f49cfdcd02",
+  "source_files_count": 71,
+  "parity_source_unchanged": true,
+  "soak_source_unchanged": true,
+  "provisioning_source_unchanged": true,
+  "final_head": "a09cb26e373ce48b54d0d23265f263b2a72ed46c",
+  "commit_content_exact_match": true
+}

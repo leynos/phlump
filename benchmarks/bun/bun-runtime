@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+expected_bun=1.4.3
+expected_revision=1.4.3+c6da4a4d3
+bun_binary=$(command -v bun)
+actual_bun=$("$bun_binary" --version)
+actual_revision=$("$bun_binary" --revision)
+if [ "$actual_bun" != "$expected_bun" ] || [ "$actual_revision" != "$expected_revision" ]; then
+  printf 'Bun %s (%s) is required, found %s (%s)\n' "$expected_bun" "$expected_revision" "$actual_bun" "$actual_revision" >&2
+  exit 65
+fi
+case "$1" in
+  --version) printf 'bun-%s\n' "$actual_bun" ;;
+  *) exec "$bun_binary" --no-install "$@" ;;
+esac

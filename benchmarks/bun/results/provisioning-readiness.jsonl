@@ -1,0 +1,63 @@
+Setting NODE_PATH to: /var/tmp/p.ayf0OJ/ph-5k5nwbl3/server/node_modules
+Starting PGlite server...
+Waiting for listener endpoint=unix:/var/tmp/p.ayf0OJ/ph-5k5nwbl3/.s.PGSQL.5432 timeout=30
+Listener ready endpoint=unix:/var/tmp/p.ayf0OJ/ph-5k5nwbl3/.s.PGSQL.5432 attempts=6 elapsed=2.502
+PGlite server started successfully
+PGlite server stopped gracefully
+{"mode": "npm-node", "platform": "Linux", "cpus": 8, "offline_miss": "rejected", "cold": 1.98219, "key": "90fef17dd847d3fd012045de48df9bdb4f249c22cfdaec91a5a9ce9696abb02d", "warm": 0.19088, "offline": 0.19599, "repair": 1.5308, "parallel": 1.61195, "installer": "11.20.0", "architecture": "x86_64", "runtime_version": "v26.13.0", "runtime": "node", "rss": 688873472, "first_query": 2.741618367999763, "repeat": 1}
+Setting NODE_PATH to: /var/tmp/p.ayf0OJ/ph-jddht0vw/server/node_modules
+Starting PGlite server...
+Waiting for listener endpoint=unix:/var/tmp/p.ayf0OJ/ph-jddht0vw/.s.PGSQL.5432 timeout=30
+Listener ready endpoint=unix:/var/tmp/p.ayf0OJ/ph-jddht0vw/.s.PGSQL.5432 attempts=6 elapsed=2.502
+PGlite server started successfully
+PGlite server stopped gracefully
+{"mode": "bun-node", "platform": "Linux", "cpus": 8, "offline_miss": "rejected", "cold": 0.70305, "key": "3f03061ce968de7b14337959e3bec1743638829441e1bf02f33f66a58ec6f119", "warm": 0.07083, "offline": 0.076, "repair": 0.29781, "parallel": 0.53399, "installer": "bun-1.4.3-4f1cb52150e6a97831db3327345b703536b43f33afa09addf62141296799f14a", "architecture": "x86_64", "runtime_version": "v26.13.0", "runtime": "node", "rss": 730587136, "first_query": 2.5929648660003295, "repeat": 1}
+Setting NODE_PATH to: /var/tmp/p.ayf0OJ/ph-5tromyqt/server/node_modules
+Starting PGlite server...
+Waiting for listener endpoint=unix:/var/tmp/p.ayf0OJ/ph-5tromyqt/.s.PGSQL.5432 timeout=30
+Listener ready endpoint=unix:/var/tmp/p.ayf0OJ/ph-5tromyqt/.s.PGSQL.5432 attempts=6 elapsed=2.501
+PGlite server started successfully
+PGlite server stopped gracefully
+{"mode": "bun-bun", "platform": "Linux", "cpus": 8, "offline_miss": "rejected", "cold": 0.73459, "key": "54b89b1780da35e42c3616ff5c3e676d452bb39edc40ff25062f130773a98ca1", "warm": 0.0763, "offline": 0.07648, "repair": 0.31201, "parallel": 0.48112, "installer": "bun-1.4.3-4f1cb52150e6a97831db3327345b703536b43f33afa09addf62141296799f14a", "architecture": "x86_64", "runtime_version": "bun-1.4.3", "runtime": "bun", "rss": 941817856, "first_query": 2.600278939000418, "repeat": 1}
+Setting NODE_PATH to: /var/tmp/p.ayf0OJ/ph-0kau4hf1/server/node_modules
+Starting PGlite server...
+Waiting for listener endpoint=unix:/var/tmp/p.ayf0OJ/ph-0kau4hf1/.s.PGSQL.5432 timeout=30
+Listener ready endpoint=unix:/var/tmp/p.ayf0OJ/ph-0kau4hf1/.s.PGSQL.5432 attempts=7 elapsed=3.002
+PGlite server started successfully
+PGlite server stopped gracefully
+{"mode": "npm-node", "platform": "Linux", "cpus": 8, "offline_miss": "rejected", "cold": 1.89195, "key": "90fef17dd847d3fd012045de48df9bdb4f249c22cfdaec91a5a9ce9696abb02d", "warm": 0.19172, "offline": 0.24353, "repair": 1.53157, "parallel": 1.7331, "installer": "11.20.0", "architecture": "x86_64", "runtime_version": "v26.13.0", "runtime": "node", "rss": 602009600, "first_query": 3.203248003999761, "repeat": 2}
+Setting NODE_PATH to: /var/tmp/p.ayf0OJ/ph-l86zynz4/server/node_modules
+Starting PGlite server...
+Waiting for listener endpoint=unix:/var/tmp/p.ayf0OJ/ph-l86zynz4/.s.PGSQL.5432 timeout=30
+Listener ready endpoint=unix:/var/tmp/p.ayf0OJ/ph-l86zynz4/.s.PGSQL.5432 attempts=6 elapsed=2.502
+PGlite server started successfully
+PGlite server stopped gracefully
+{"mode": "bun-node", "platform": "Linux", "cpus": 8, "offline_miss": "rejected", "cold": 1.66821, "key": "3f03061ce968de7b14337959e3bec1743638829441e1bf02f33f66a58ec6f119", "warm": 0.08632, "offline": 0.08441, "repair": 0.3345, "parallel": 0.48037, "installer": "bun-1.4.3-4f1cb52150e6a97831db3327345b703536b43f33afa09addf62141296799f14a", "architecture": "x86_64", "runtime_version": "v26.13.0", "runtime": "node", "rss": 739078144, "first_query": 2.5893191659997683, "repeat": 2}
+Setting NODE_PATH to: /var/tmp/p.ayf0OJ/ph-4fcaaa17/server/node_modules
+Starting PGlite server...
+Waiting for listener endpoint=unix:/var/tmp/p.ayf0OJ/ph-4fcaaa17/.s.PGSQL.5432 timeout=30
+Listener ready endpoint=unix:/var/tmp/p.ayf0OJ/ph-4fcaaa17/.s.PGSQL.5432 attempts=7 elapsed=3.002
+PGlite server started successfully
+PGlite server stopped gracefully
+{"mode": "bun-bun", "platform": "Linux", "cpus": 8, "offline_miss": "rejected", "cold": 0.70967, "key": "54b89b1780da35e42c3616ff5c3e676d452bb39edc40ff25062f130773a98ca1", "warm": 0.08257, "offline": 0.08083, "repair": 0.29971, "parallel": 0.53815, "installer": "bun-1.4.3-4f1cb52150e6a97831db3327345b703536b43f33afa09addf62141296799f14a", "architecture": "x86_64", "runtime_version": "bun-1.4.3", "runtime": "bun", "rss": 943292416, "first_query": 3.1131060400002752, "repeat": 2}
+Setting NODE_PATH to: /var/tmp/p.ayf0OJ/ph-te2emom0/server/node_modules
+Starting PGlite server...
+Waiting for listener endpoint=unix:/var/tmp/p.ayf0OJ/ph-te2emom0/.s.PGSQL.5432 timeout=30
+Listener ready endpoint=unix:/var/tmp/p.ayf0OJ/ph-te2emom0/.s.PGSQL.5432 attempts=6 elapsed=2.502
+PGlite server started successfully
+PGlite server stopped gracefully
+{"mode": "npm-node", "platform": "Linux", "cpus": 8, "offline_miss": "rejected", "cold": 1.81276, "key": "90fef17dd847d3fd012045de48df9bdb4f249c22cfdaec91a5a9ce9696abb02d", "warm": 0.18499, "offline": 0.16833, "repair": 1.41403, "parallel": 1.53429, "installer": "11.20.0", "architecture": "x86_64", "runtime_version": "v26.13.0", "runtime": "node", "rss": 747671552, "first_query": 2.6947465520006517, "repeat": 3}
+Setting NODE_PATH to: /var/tmp/p.ayf0OJ/ph-4cwlqsc0/server/node_modules
+Starting PGlite server...
+Waiting for listener endpoint=unix:/var/tmp/p.ayf0OJ/ph-4cwlqsc0/.s.PGSQL.5432 timeout=30
+Listener ready endpoint=unix:/var/tmp/p.ayf0OJ/ph-4cwlqsc0/.s.PGSQL.5432 attempts=6 elapsed=2.506
+PGlite server started successfully
+PGlite server stopped gracefully
+{"mode": "bun-node", "platform": "Linux", "cpus": 8, "offline_miss": "rejected", "cold": 0.70203, "key": "3f03061ce968de7b14337959e3bec1743638829441e1bf02f33f66a58ec6f119", "warm": 0.07064, "offline": 0.07044, "repair": 0.30504, "parallel": 0.54291, "installer": "bun-1.4.3-4f1cb52150e6a97831db3327345b703536b43f33afa09addf62141296799f14a", "architecture": "x86_64", "runtime_version": "v26.13.0", "runtime": "node", "rss": 734384128, "first_query": 2.613041319000331, "repeat": 3}
+Setting NODE_PATH to: /var/tmp/p.ayf0OJ/ph-uhmh7e5u/server/node_modules
+Starting PGlite server...
+Waiting for listener endpoint=unix:/var/tmp/p.ayf0OJ/ph-uhmh7e5u/.s.PGSQL.5432 timeout=30
+Listener ready endpoint=unix:/var/tmp/p.ayf0OJ/ph-uhmh7e5u/.s.PGSQL.5432 attempts=10 elapsed=4.508
+PGlite server started successfully
+PGlite server stopped gracefully
+{"mode": "bun-bun", "platform": "Linux", "cpus": 8, "offline_miss": "rejected", "cold": 1.14699, "key": "54b89b1780da35e42c3616ff5c3e676d452bb39edc40ff25062f130773a98ca1", "warm": 0.2094, "offline": 0.18387, "repair": 0.64374, "parallel": 1.22157, "installer": "bun-1.4.3-4f1cb52150e6a97831db3327345b703536b43f33afa09addf62141296799f14a", "architecture": "x86_64", "runtime_version": "bun-1.4.3", "runtime": "bun", "rss": 873357312, "first_query": 4.754312904999097, "repeat": 3}

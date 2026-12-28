@@ -1,0 +1,53 @@
+bringing up nodes...
+bringing up nodes...
+
+........................................................................ [  4%]
+........................................................................ [  8%]
+........................................................................ [ 12%]
+........................................................................ [ 16%]
+........................................................................ [ 20%]
+........................................................................ [ 24%]
+........................................................................ [ 28%]
+........................................................................ [ 32%]
+............s.s.s...............s....................................... [ 36%]
+........................................s............................... [ 40%]
+.....................s.................................................. [ 44%]
+........................................................................ [ 48%]
+........................................................................ [ 52%]
+.................sssss.................................................. [ 56%]
+........................................................................ [ 60%]
+.................................................s...................... [ 64%]
+................ssssss.....ghillie.registry.observability [ERROR] [SYNC_FAILED] estate_key=estate-a dry_run=false duration_seconds=0.041 outcome=failure reason=Database error during sync
+............................s................ [ 68%]
+................................................ghillie.registry.observability [INFO] [SYNC_COMPLETED] estate_key=test dry_run=false duration_seconds=0.105 outcome=success repositories_created=1 repositories_updated=0 repositories_deactivated=0 repositories_conflicted=0 repositories_left_disabled=0
+...........ghillie.runtime [INFO] Starting API in health-only mode (set GHILLIE_DATABASE_URL to enable estate endpoints)
+.......ghillie.runtime [INFO] Starting API with estate endpoints (reports=False, auth=False, bootstrap=True)
+ghillie.api.auth [WARN] GHILLIE_API_TOKEN is not set; estate API authentication is disabled
+...... [ 72%]
+........................................................................ [ 76%]
+........................................................................ [ 80%]
+........................................................................ [ 84%]
+........................................................................ [ 88%]
+........................................................................ [ 92%]
+........................................................................ [ 96%]
+......................................................                   [100%]
+=============================== warnings summary ===============================
+.venv/lib/python3.14/site-packages/gherkin/gherkin_line.py:79
+.venv/lib/python3.14/site-packages/gherkin/gherkin_line.py:79
+.venv/lib/python3.14/site-packages/gherkin/gherkin_line.py:79
+.venv/lib/python3.14/site-packages/gherkin/gherkin_line.py:79
+.venv/lib/python3.14/site-packages/gherkin/gherkin_line.py:79
+.venv/lib/python3.14/site-packages/gherkin/gherkin_line.py:79
+.venv/lib/python3.14/site-packages/gherkin/gherkin_line.py:79
+.venv/lib/python3.14/site-packages/gherkin/gherkin_line.py:79
+  /data/leynos/Projects/ghillie.worktrees/issue-272-shared-worker/.venv/lib/python3.14/site-packages/gherkin/gherkin_line.py:79: DeprecationWarning: 'maxsplit' is passed as positional argument
+    uncommented_line = re.split(r"\s#", self._trimmed_line_text.strip(), 2)[0]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+--------------------------- snapshot report summary ----------------------------
+12 snapshots passed.
+1763 passed, 19 skipped, 8 warnings in 99.73s (0:01:39)
+
+real	1m41.228s
+user	4m56.475s
+sys	0m52.427s
